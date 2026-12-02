@@ -79,7 +79,6 @@ export function mountCalculator() {
     el.mon.n.max = Math.floor(monthlyInputMax * 1200 / contribution.periods) / 100;
     el.mon.r.max = Math.floor(monthlySliderMax * 12 / contribution.periods);
     el.mon.r.step = contribution === frequencies.monthly ? monthlySliderStep : 1;
-    document.getElementById("contribution-label").textContent = contribution.label + "定投";
     document.getElementById("contribution-unit").textContent = "元/" + contribution.unit;
     el.mon.r.setAttribute("aria-label", contribution.label + "定投滑块");
   }

@@ -32,6 +32,12 @@ test('production build runs the calculator and restores legacy share links', asy
     await page.reload();
     assert.equal(await page.locator('#n_mon').inputValue(), '9000');
     const frequency = page.getByLabel('定投频率');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const rows = await page.locator('#sec-params > .controls > .ctrl').evaluateAll(fields =>
+      fields.map(field => field.getBoundingClientRect().top));
+    assert.equal(rows.length, 5);
+    assert.equal(new Set(rows).size, 1);
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('#n_mon').fill('1092');
     const monthlyHero = await hero.innerText();
     await frequency.selectOption('weekly');

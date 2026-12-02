@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import FundDisclosure from './FundDisclosure.vue';
 import { fundPresets } from '../data/fund-disclosures.js';
+import { findMarketInstrument } from '../data/market.js';
+import { consumePlanSelection, storePlanSelection } from '../data/market-plan.js';
 
 const endpoint = '/api/plans';
 const loginPath = `${endpoint}/login`;
@@ -61,6 +63,14 @@ async function loadPlans(feedback = '') {
     if (!Array.isArray(data?.plans) || typeof data.barkConfigured !== 'boolean') throw new Error();
     plans.value = data.plans;
     barkConfigured.value = data.barkConfigured;
+    const pendingSymbol = consumePlanSelection();
+    const selection = findMarketInstrument(new URLSearchParams(window.location.search).get('symbol') ?? pendingSymbol);
+    if (selection) {
+      form.value = { ...newPlan(), symbol: selection.code, currency: selection.currency };
+      window.history.replaceState(null, '', '/plans');
+      await nextTick();
+      symbolField.value?.focus();
+    }
   } catch (cause) {
     error.value = loginUrl.value && feedback ? feedback : cause instanceof RequestError ? cause.message : '无法读取定投计划，请稍后重试。';
   } finally {
@@ -218,7 +228,10 @@ function nextReminder(nextAt) {
 
 onMounted(() => {
   document.title = '定投提醒';
-  const result = new URLSearchParams(window.location.search).get('login');
+  const params = new URLSearchParams(window.location.search);
+  const selection = findMarketInstrument(params.get('symbol'));
+  if (selection) storePlanSelection(selection.code);
+  const result = params.get('login');
   const feedback = result === 'denied' ? '这个 GitHub 账号没有权限，请切换账号后重试。' : result === 'failed' ? 'GitHub 登录未完成，请重新登录。' : '';
   if (feedback) window.history.replaceState(null, '', '/plans');
   loadPlans(feedback);
@@ -231,6 +244,7 @@ onMounted(() => {
       <h1>定投提醒</h1>
       <div class="plans-row">
         <a href="/" class="btn">返回计算器</a>
+        <a href="/market" class="btn">行情</a>
         <button v-if="plans" class="btn" type="button" :disabled="pending" @click="logout">退出登录</button>
       </div>
     </header>

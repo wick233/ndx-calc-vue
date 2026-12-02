@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted } from 'vue';
+import { defineAsyncComponent, onMounted } from 'vue';
 import { mountCalculator } from './calculator.js';
 import StickyNavigation from './components/StickyNavigation.vue';
 import SiteHeader from './components/SiteHeader.vue';
@@ -13,16 +13,18 @@ import InvestmentGuide from './components/InvestmentGuide.vue';
 import ResetDialog from './components/ResetDialog.vue';
 import PlansPage from './components/PlansPage.vue';
 
-// Use full navigations so the hosting Access policy sees requests to /plans.
+const MarketPage = defineAsyncComponent(() => import('./components/MarketPage.vue'));
 const isPlansPage = /^\/plans\/?$/.test(window.location.pathname);
+const isMarketPage = /^\/market\/?$/.test(window.location.pathname);
 let calculator;
 onMounted(() => {
-  if (!isPlansPage) calculator = mountCalculator();
+  if (!isPlansPage && !isMarketPage) calculator = mountCalculator();
 });
 </script>
 
 <template>
   <PlansPage v-if="isPlansPage" />
+  <MarketPage v-else-if="isMarketPage" />
   <template v-else>
     <StickyNavigation />
     <div class="wrap">

@@ -11,6 +11,7 @@
       </div>
       <button class="btn" id="theme" type="button">切换深色</button>
       <a class="btn" href="/plans" style="text-decoration: none">定投提醒</a>
+      <a class="btn" href="/market" style="text-decoration: none">行情</a>
     </div>
   </header>
   <p class="sub">按月复利计算。设定本金、每月定投、预期年化与费率，看十年后的构成。</p>

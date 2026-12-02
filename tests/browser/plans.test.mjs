@@ -49,6 +49,45 @@ test('the public calculator never fetches plans; its link opens only the reminde
   assert.equal(requests.length, 1);
 }));
 
+test('finds public instrument charts and carries a selection through login', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  await page.goto(origin);
+  await page.getByRole('link', { name: '行情' }).click();
+  await page.getByRole('img', { name: /QQQ 月末收盘价/ }).waitFor();
+  await page.getByRole('button', { name: '近一年' }).click();
+  await page.getByRole('button', { name: /含分红复权/ }).click();
+  await page.getByRole('img', { name: /QQQ 月末复权价/ }).waitFor();
+  const search = page.getByRole('searchbox');
+  await search.fill('008163');
+  await page.getByText('没有匹配的标的').waitFor();
+  await search.fill('标普 500');
+  await page.getByRole('button', { name: /513650/ }).click();
+  assert.match(await page.getByRole('link', { name: '在 TradingView 查看' }).getAttribute('href'), /SSE-513650/);
+  await page.getByRole('button', { name: '加载场内行情' }).click();
+  assert.equal(await page.locator('iframe[title="513650 场内行情"]').count(), 1);
+  await search.fill('016452');
+  await page.getByRole('img', { name: /016452 季末单位净值/ }).waitFor();
+  await page.getByText('2.3425', { exact: true }).waitFor();
+  await search.fill('021000');
+  await page.getByRole('button', { name: /021000/ }).click();
+  await page.getByRole('img', { name: /021000 季末单位净值/ }).waitFor();
+  await page.getByText('2.3427', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  assert.deepEqual(requests, []);
+
+  mockApi(route => route.fulfill({ status: 401, json: { loginUrl: '/api/plans/login' } }));
+  await page.getByRole('link', { name: '新建定投提醒' }).click();
+  await page.getByRole('link', { name: '用 GitHub 登录' }).waitFor();
+  mockApi(route => route.fulfill({ status: 200, json: { plans: [], barkConfigured: false } }));
+  await page.goto(`${origin}/plans`); // Same-tab return from the OAuth callback.
+  await page.locator('#plan-fund').waitFor();
+  assert.equal(await page.locator('#plan-fund').inputValue(), '021000');
+  assert.equal(await page.locator('#plan-currency').inputValue(), 'CNY');
+  assert.ok(requests.every(request => request.method === 'GET'));
+  await page.reload();
+  await page.locator('#plan-fund').waitFor();
+  assert.equal(await page.locator('#plan-fund').inputValue(), '');
+}));
+
 test('creates, edits, pauses, and resumes a plan using the API contract', () => withPage(async ({ page, origin, requests, mockApi }) => {
   const nextAt = Date.parse('2027-01-31T01:30:00Z');
   mockApi(route => {

@@ -19,6 +19,9 @@ const feedbackArea = ref('form');
 const loginUrl = ref('');
 const editing = ref(null);
 const symbolField = ref(null);
+const deleteDialog = ref(null);
+const deleting = ref(null);
+const listHeading = ref(null);
 const newPlan = () => ({ symbol: '', amount: '', currency: 'USD', frequency: 'monthly', day: 1, time: '09:00' });
 const form = ref(newPlan());
 
@@ -164,6 +167,32 @@ function togglePlan(plan) {
   }, '无法更新计划状态，请稍后重试。');
 }
 
+function askToDelete(plan) {
+  if (pending.value) return;
+  deleting.value = plan;
+  deleteDialog.value.showModal();
+}
+
+function cancelDelete() {
+  deleteDialog.value.close();
+  deleting.value = null;
+}
+
+function confirmDelete() {
+  const plan = deleting.value;
+  cancelDelete();
+  if (!plan) return;
+  return mutate('list', async () => {
+    const data = await request(`${endpoint}/${encodeURIComponent(plan.id)}`, { method: 'DELETE' });
+    if (data?.ok !== true) throw new Error();
+    plans.value = plans.value.filter(row => row.id !== plan.id);
+    if (editing.value?.id === plan.id) resetForm();
+    await nextTick();
+    listHeading.value?.focus();
+    return '计划已删除。';
+  }, '无法删除计划，请稍后重试。');
+}
+
 function sendTest() {
   if (!barkConfigured.value) return;
   return mutate('bark', async () => {
@@ -204,7 +233,7 @@ onMounted(() => {
     </div>
     <template v-if="plans">
       <section class="plans-panel" aria-labelledby="plans-list-title">
-        <h2 id="plans-list-title">我的计划</h2>
+        <h2 id="plans-list-title" ref="listHeading" tabindex="-1">我的计划</h2>
         <p v-if="!plans.length">暂无定投计划。</p>
         <article v-for="(plan, index) in plans" :key="plan.id" :aria-labelledby="`plan-title-${index}`">
           <div class="plans-row">
@@ -216,6 +245,7 @@ onMounted(() => {
           <div class="plans-row">
             <button type="button" class="btn" :disabled="pending" @click="editPlan(plan)">编辑</button>
             <button type="button" class="btn" :disabled="pending" @click="togglePlan(plan)">{{ plan.active ? '暂停' : '恢复' }}</button>
+            <button type="button" class="btn" :disabled="pending" @click="askToDelete(plan)">删除</button>
           </div>
         </article>
         <template v-if="feedbackArea === 'list'">
@@ -223,6 +253,15 @@ onMounted(() => {
           <p v-if="status" role="status">{{ status }}</p>
         </template>
       </section>
+      <dialog ref="deleteDialog" class="plans-panel plans-dialog" role="alertdialog"
+        aria-labelledby="delete-plan-title" aria-describedby="delete-plan-note" @cancel.prevent="cancelDelete">
+        <h2 id="delete-plan-title">删除 {{ deleting?.symbol }} 计划？</h2>
+        <p id="delete-plan-note">删除后无法恢复，也不会再安排这条计划的提醒。</p>
+        <div class="plans-row">
+          <button type="button" class="btn" autofocus @click="cancelDelete">取消</button>
+          <button type="button" class="btn" @click="confirmDelete">确认删除</button>
+        </div>
+      </dialog>
 
       <section class="plans-panel" aria-labelledby="plans-form-title">
         <h2 id="plans-form-title">{{ editing ? `编辑 ${editing.symbol} 计划` : '新建计划' }}</h2>
@@ -294,6 +333,8 @@ onMounted(() => {
 .plans-panel article { border-top: 1px solid var(--border); padding: 14px 0; }
 .plans-panel article:last-child { padding-bottom: 0; }
 .plans-panel p { margin: 8px 0; }
+.plans-dialog { color: var(--text-primary); margin: auto; max-width: calc(100% - 32px); }
+.plans-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .plans-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .plans-badge { color: var(--text-secondary); font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
 .plans-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }

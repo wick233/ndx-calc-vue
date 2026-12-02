@@ -100,6 +100,39 @@ test('creates, edits, pauses, and resumes a plan using the API contract', () => 
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 }));
 
+test('deletes only after confirmation and keeps the plan on request failure', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const plan = { id: 'p1', symbol: '008163', amount: 100, currency: 'CNY', frequency: 'monthly', day: 1, time: '09:00', active: false, nextAt: null };
+  let fail = true;
+  let plans = [plan];
+  mockApi(route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { plans, barkConfigured: false } });
+    if (fail) return route.fulfill({ status: 500, json: { error: 'fixture' } });
+    plans = [];
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto(`${origin}/plans`);
+  const card = page.getByRole('article', { name: plan.symbol });
+  const remove = card.getByRole('button', { name: '删除', exact: true });
+  await card.getByRole('button', { name: '编辑' }).click();
+  const dialog = page.getByRole('alertdialog');
+  await remove.click();
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal(requests.length, 1);
+  await remove.click();
+  await dialog.getByRole('button', { name: '确认删除' }).click();
+  await page.getByRole('alert').filter({ hasText: '无法删除计划' }).waitFor();
+  assert.equal(await card.count(), 1);
+  fail = false;
+  await remove.click();
+  await dialog.getByRole('button', { name: '确认删除' }).click();
+  await page.getByText('计划已删除。').waitFor();
+  await page.getByRole('heading', { name: '新建计划' }).waitFor();
+  assert.equal(await card.count(), 0);
+  assert.deepEqual(requests.slice(1), Array(2).fill({ method: 'DELETE', path: '/api/plans/p1', body: null }));
+  await page.reload();
+  await page.getByText('暂无定投计划。').waitFor();
+}));
+
 test('sends a Bark test without credentials and handles a failed delivery', () => withPage(async ({ page, origin, requests, mockApi }) => {
   let success = false;
   mockApi(route => route.request().method() === 'GET'

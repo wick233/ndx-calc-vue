@@ -55,6 +55,11 @@ export async function handlePlans(request, env, deps = {}) {
       return reply({ ok: true });
     }
     const idMatch = path.match(/^\/api\/plans\/([\da-f-]{36})$/);
+    if (method === 'DELETE' && idMatch) {
+      const result = await db.prepare('DELETE FROM plans WHERE id=?').bind(idMatch[1]).run();
+      if (!result.meta.changes) return error('找不到该计划', 404);
+      return reply({ ok: true });
+    }
     const creating = method === 'POST' && path === base;
     if (!creating && !(method === 'PUT' && idMatch)) return error('接口不存在', 404);
     let input, next;

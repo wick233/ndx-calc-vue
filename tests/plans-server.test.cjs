@@ -37,6 +37,27 @@ test('API verifies auth and origin, validates inputs, persists and pauses plans'
   assert.equal((await paused.json()).plan.nextAt, null);
 });
 
+test('deleting a plan requires a session and same origin, and removes it from future reminders', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const { sendDuePlans } = await import('../server/plans-cron.js');
+  const config = { ...env, PLANS_DB: db() };
+  const deps = { authenticate: async () => true, now: () => now };
+  const { plan: target } = await (await handlePlans(request('/api/plans', 'POST', plan), config, deps)).json();
+  const { plan: other } = await (await handlePlans(request('/api/plans', 'POST', { ...plan, symbol: 'SPY', day: 4 }), config, deps)).json();
+  const path = `/api/plans/${target.id}`;
+  assert.equal((await handlePlans(request(path, 'DELETE'), config)).status, 401);
+  assert.equal((await handlePlans(request(path, 'DELETE', undefined, 'https://other.example'), config, deps)).status, 403);
+  const deleted = await handlePlans(request(path, 'DELETE'), config, deps);
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(await deleted.json(), { ok: true });
+  assert.equal((await handlePlans(request(path, 'DELETE'), config, deps)).status, 404);
+  const { plans } = await (await handlePlans(request('/api/plans'), config, deps)).json();
+  assert.deepEqual(plans, [other]);
+  const sent = [];
+  await sendDuePlans(config, other.nextAt, async (_env, payload) => { sent.push(payload.id); });
+  assert.deepEqual(sent, [`${other.id}-${other.nextAt}`]);
+});
+
 test('Cron claims atomically, retries rejected pushes, and advances only on success', async () => {
   const { handlePlans } = await import('../server/plans-api.js');
   const { sendDuePlans } = await import('../server/plans-cron.js');

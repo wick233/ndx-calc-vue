@@ -54,6 +54,8 @@ npm run preview
 3. 在 Pages 项目 **Settings → Production → Bindings** 添加 D1 database，绑定名为 `PLANS_DB`，数据库选 `ndx-calc-plans`。在同一个 **Production** 环境的 **Variables and Secrets** 添加 `PLANS_ORIGIN`（例如 `https://q.131133.xyz`，不带 `/plans`）、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`（如 `wick233` 的 `137083610`，只填数字），以及类型为 **Secret** 的 `GITHUB_CLIENT_SECRET`。保存后在 **Deployments** 对最新的 **Production / main** 部署选择 **Retry deployment**，等新部署成功。建议将 Functions 配置为 fail closed。
 4. 用未登录窗口打开正式域名的 `/api/plans`，预期返回 HTTP `401` 和「请先登录」。再访问 `/plans`，点击「用 GitHub 登录」，确认指定账号可以访问计划，其他账号和预览域名无法读取数据。退出会撤销当前会话，未主动退出的会话七天后失效。
 
+登录后可以新建、查看、编辑、暂停、恢复和删除计划。暂停会保留计划供以后恢复。确认删除会永久移除该计划，取消后续提醒。
+
 ### 部署排错
 
 | 现象 | 检查及处理 |
@@ -75,7 +77,9 @@ npm run preview
 | `BARK_PUSH_URL` | 普通变量 | 自建 Bark 填 Cloudflare 可直接访问的 HTTPS `/push` 接口，例如 `https://bark.example.com/push`。地址不带设备 Key 或查询参数，接口不应重定向。官方服务可留空。 |
 
 1. **测试通知**。在 Pages 项目 **Settings → Production → Variables and Secrets** 保存配置并重新部署。登录 `/plans` 后点「发送 Bark 测试通知」，检查手机是否收到。
-2. **到点提醒**。在仓库根目录执行 `npx wrangler deploy --config wrangler.plans.local.jsonc` 部署 `ndx-calc-reminders`。在 Worker 的 **Settings → Variables and Secrets** 填同样的配置。也可以用 `npx wrangler secret put BARK_DEVICE_KEY --config wrangler.plans.local.jsonc` 交互式录入 Key。Worker 无需公开路由，并通过配置文件绑定同一个 D1。用一个近日到期的计划单独验证定时推送。
+2. **到点提醒**。在仓库根目录执行 `npx wrangler deploy --config wrangler.plans.local.jsonc --keep-vars`，单独部署 `ndx-calc-reminders`。配置文件绑定同一个 D1，并自动添加每分钟执行的 Cron Trigger（`* * * * *`）。Worker 无需公开路由。
+3. 在 `ndx-calc-reminders` 的 **Settings → Variables and Secrets** 添加上表中的 Bark 配置。也可以用 `npx wrangler secret put BARK_DEVICE_KEY --config wrangler.plans.local.jsonc` 交互式录入 Key。自建 Bark 的 URL 若存于控制台，后续用 `--keep-vars` 部署可保留该变量。
+4. 在 Worker 的 **Settings → Triggers** 确认每分钟触发一次。新建一条短期内到期的计划，以下次提醒时间为准，验证手机收到推送并刷新计划确认下次提醒已更新。
 
 提醒采用北京时间，默认每月，可改每周；一个月没有指定日期时取该月末，遇休市再顺延。提醒时间不等同于美国开盘时间。通知只提醒手动买入，不连接券商。定时重试可能在推送已被接收但服务器没收到确认时重复发送；支持通知 ID 的 Bark 版本可以合并同一次提醒。不要把 Bark Key 放进 Vue 环境变量、Git 或聊天。
 

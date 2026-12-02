@@ -18,9 +18,17 @@
         <input type="range" id="r_lump" aria-label="初始本金滑块" min="0" max="1000000" step="5000" value="100000">
       </div>
       <div class="ctrl">
-        <label for="n_mon">每月定投</label>
-        <div class="row"><input type="number" id="n_mon" inputmode="numeric" min="0" max="100000" step="100" value="4167"><span class="unit">元/月</span></div>
+        <label id="contribution-label" for="n_mon">每月定投</label>
+        <div class="row"><input type="number" id="n_mon" inputmode="decimal" min="0" max="100000" step="0.01" value="4167" aria-describedby="frequency-note"><span class="unit" id="contribution-unit">元/月</span></div>
         <input type="range" id="r_mon" aria-label="每月定投滑块" min="0" max="30000" step="100" value="4167">
+      </div>
+      <div class="ctrl">
+        <label for="s_frequency">定投频率</label>
+        <select id="s_frequency" aria-describedby="frequency-note">
+          <option value="monthly">每月</option>
+          <option value="weekly">每周</option>
+          <option value="daily">每日（交易日）</option>
+        </select>
       </div>
       <div class="ctrl">
         <label for="n_rate">预期年化收益率</label>
@@ -38,6 +46,10 @@
         <input type="range" id="r_yrs" aria-label="投资年限滑块" min="1" max="40" step="1" value="10">
       </div>
     </div>
+    <p class="note" id="frequency-note" style="margin-top:10px">
+      <span id="frequency-equivalent"></span>
+      预测和历史回测按等效月投入在月末计算。<a href="/qqq-frequency">用 QQQ 日线比较频率</a>
+    </p>
     <p class="note" id="netnote" style="margin-top:10px"></p>
 
     <!-- 进阶设定折叠区：停投/取用、通胀、递增、目标反推、分段定投 -->
@@ -94,7 +106,7 @@
           <label for="k_goalreal">目标按今天的购买力</label>
         </div>
         <div class="optrow"><span id="goalout" aria-live="polite"></span>
-          <button class="btn hidden" id="b_goal" type="button">填入「每月定投」</button></div>
+          <button class="btn hidden" id="b_goal" type="button">填入定投金额</button></div>
         <p class="note" id="goalhist"></p>
 
         <!-- 分段定投：某年起改每月投入额（金额填 0 = 该年起停投） -->
@@ -103,7 +115,7 @@
             <h3>分段定投（可选）</h3>
             <button class="btn" id="stage_add" type="button">＋ 加一个时间段</button>
           </div>
-          <p class="stage-empty" id="stage_empty">不设分段就全程按上面的「每月定投」。加一段即可表达：涨薪后每月多投、第 3 年起投 6000、第 8 年起停止……</p>
+          <p class="stage-empty" id="stage_empty">不设分段就全程按上方的定投额折算。分段金额统一按月填写。</p>
           <div id="stage_rows"></div>
           <p class="stage-chain" id="stage_chain"></p>
         </div>

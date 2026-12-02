@@ -35,6 +35,7 @@ export function mountCalculator() {
   // 无滑块的简单控件:统一走 text/value 存取
   var SIMPLE = {
     start: document.getElementById("d_start"),
+    frequency: document.getElementById("s_frequency"),
     infl: document.getElementById("n_infl"),
     growth: document.getElementById("n_growth"),
     growthOn: document.getElementById("k_growth"),
@@ -62,6 +63,34 @@ export function mountCalculator() {
     return Math.min(hi, Math.max(lo, raw));
   }
 
+  var frequencies = {
+    monthly: { label: "每月", unit: "月", periods: 12 },
+    weekly: { label: "每周", unit: "周", periods: 52 },
+    daily: { label: "每交易日", unit: "交易日", periods: 252 },
+  };
+  var contribution = frequencies.monthly;
+  var monthlyInputMax = Number(el.mon.n.max), monthlySliderMax = Number(el.mon.r.max);
+  var monthlySliderStep = el.mon.r.step;
+  function monthlyContribution() { return readVal("mon") * contribution.periods / 12; }
+  function formatContribution(value) { return value.toLocaleString("zh-CN", { maximumFractionDigits: 2 }); }
+  function syncContributionControls() {
+    if (!Object.hasOwn(frequencies, SIMPLE.frequency.value)) SIMPLE.frequency.value = "monthly";
+    contribution = frequencies[SIMPLE.frequency.value];
+    el.mon.n.max = Math.floor(monthlyInputMax * 1200 / contribution.periods) / 100;
+    el.mon.r.max = Math.floor(monthlySliderMax * 12 / contribution.periods);
+    el.mon.r.step = contribution === frequencies.monthly ? monthlySliderStep : 1;
+    document.getElementById("contribution-label").textContent = contribution.label + "定投";
+    document.getElementById("contribution-unit").textContent = "元/" + contribution.unit;
+    el.mon.r.setAttribute("aria-label", contribution.label + "定投滑块");
+  }
+  SIMPLE.frequency.addEventListener("change", function () {
+    var monthly = monthlyContribution();
+    syncContributionControls();
+    el.mon.n.value = Math.min(Number(el.mon.n.max), Math.round(monthly * 1200 / contribution.periods) / 100);
+    el.mon.r.value = readVal("mon");
+    render(); saveState();
+  });
+
   FIELDS.forEach(function (k) {
     el[k].n.addEventListener("input", function () {
       // 滑块量程可能小于输入框量程；超出时滑块停在端点，不回写数字框
@@ -74,6 +103,7 @@ export function mountCalculator() {
     });
   });
   Object.keys(SIMPLE).forEach(function (k) {
+    if (k === "frequency") return;
     var changed = function () { render(); saveState(); };
     var type = SIMPLE[k].type;
     SIMPLE[k].addEventListener(type === "select-one" || type === "checkbox" ? "change" : "input", changed);
@@ -81,7 +111,7 @@ export function mountCalculator() {
   });
 
   /* ---------------- 参数持久化（localStorage） ---------------- */
-  var MODEL_VERSION = 2;
+  var MODEL_VERSION = 3;
   var SKEY = "qd_calc_state_v1",
       THEME_KEY = "qd_theme";      // 手动选的深/浅色;<head> 里那段早期脚本读的是同一个键
   function getState() {
@@ -151,13 +181,15 @@ export function mountCalculator() {
   // 把一份状态(getState 的格式,可以只有其中一部分字段)套到页面控件上。只改控件,不重算——调用方自己 render
   function applyState(s) {
     var f = s.f || {}, ss = s.s || {};
+    SIMPLE.frequency.value = ss.frequency || "monthly";
+    syncContributionControls();
     FIELDS.forEach(function (k) { if (k in f) el[k].n.value = f[k]; });
     syncStopRange();          // 「第几年停止定投」的上限跟着新的投资年限走,要赶在下面对齐滑块之前
     FIELDS.forEach(function (k) {
       el[k].r.value = Math.min(parseFloat(el[k].r.max), Math.max(parseFloat(el[k].r.min), readVal(k)));
     });
     Object.keys(SIMPLE).forEach(function (k) {
-      if (!(k in ss)) return;
+      if (k === "frequency" || !(k in ss)) return;
       if (SIMPLE[k].type === "checkbox") SIMPLE[k].checked = !!ss[k];
       else SIMPLE[k].value = ss[k];
     });
@@ -231,7 +263,7 @@ export function mountCalculator() {
     var b = e.target.closest("button[data-preset]"), p = b && PRESETS[b.getAttribute("data-preset")];
     if (!p) return;
     undoState = getState();
-    var st = { f: {}, s: {}, stages: [] }, k;      // 分段定投一并清空
+    var st = { f: { mon: Math.round(monthlyContribution() * 100) / 100 }, s: {}, stages: [] }, k;
     for (k in PRESET_BASE.f) st.f[k] = PRESET_BASE.f[k];
     for (k in PRESET_BASE.s) st.s[k] = PRESET_BASE.s[k];
     for (k in p.f) st.f[k] = p.f[k];
@@ -326,12 +358,12 @@ export function mountCalculator() {
   document.getElementById("stage_add").addEventListener("click", function () {
     var last = stages[stages.length - 1];
     stages.push({ id: ++stageSeq, from: last ? Math.min(60, (parseFloat(last.from) || 1) + 1) : 2,
-                  amt: last ? (parseFloat(last.amt) || 0) : Math.round(readVal("mon")) });
+                  amt: last ? (parseFloat(last.amt) || 0) : Math.round(monthlyContribution()) });
     renderStageRows(); render(); saveState();
   });
 
   function compute(monOv, trackMonths) {   // monOv:临时换一个「每月定投」来试算(目标反推用),不传就读输入框
-    var lump = readVal("lump"), mon = monOv != null ? monOv : readVal("mon"),
+    var lump = readVal("lump"), mon = monOv != null ? monOv : monthlyContribution(),
         yrs  = Math.round(readVal("yrs")),
         stop0 = Math.round(readVal("stop")),      // 0 = 一直投到最后
         spend = readVal("spend"),                 // 停投后每月支出
@@ -791,7 +823,7 @@ export function mountCalculator() {
     document.getElementById("t_prin").textContent = yuan(last.prin);
     document.getElementById("t_prin_m").textContent = d.stDesc
       ? "初始 " + yuan(d.lump) + " ＋ 分段定投" + (d.stop && d.stop < d.yrs ? "，投至第 " + d.stop + " 年" : "")
-      : "初始 " + yuan(d.lump) + " ＋ 每月 " + Math.round(d.mon).toLocaleString("zh-CN") + " 元" +
+      : "初始 " + yuan(d.lump) + " ＋ 等效每月 " + formatContribution(d.mon) + " 元" +
         (d.stop && d.stop < d.yrs ? "，投至第 " + d.stop + " 年" : "");
 
     document.getElementById("t_gain").textContent = yuan(gain);
@@ -862,7 +894,7 @@ export function mountCalculator() {
       goalOut.textContent = "→ 净月收益率需大于 0 才能反推";
     } else if (goal > 0) {
       var m = solveMon(goal);
-      var monthlyValues = income > 0 && m != null && m <= parseFloat(el.mon.n.max) ? compute(m, true).monthlyValues : null;
+      var monthlyValues = income > 0 && m != null && m * 12 / contribution.periods <= Number(el.mon.n.max) ? compute(m, true).monthlyValues : null;
       if (m === 0) {
         goalMon = 0;
         var endValue = monthlyValues ? monthlyValues[monthlyValues.length - 1] : goalEndValue(0);
@@ -870,10 +902,11 @@ export function mountCalculator() {
           (income > 0 ? "，届时按净月化 " + (monthlyRate * 100).toFixed(3) + "% 估算收益约 " + yuan(endValue * monthlyRate) +
             "/月（目标 " + yuan(income) + "/月）" : "（期末目标 " + yuan(goal) + "）");
       }
-      else if (m == null) goalBaseText = "→ 分段定投已覆盖全部年份，「每月定投」不起作用，请改分段金额";
+      else if (m == null) goalBaseText = "→ 分段定投已覆盖全部年份，请改分段金额";
       else {
         goalMon = m;
-        goalBaseText = "→ 每月需投 " + goalMon.toLocaleString("zh-CN") + " 元（" + realTxt + "按净年化 " +
+        var periodText = contribution === frequencies.monthly ? "" : "，折合" + contribution.label + " " + formatContribution(goalPeriodAmount(goalMon)) + " 元";
+        goalBaseText = "→ 等效每月需投 " + formatContribution(goalMon) + " 元" + periodText + "（" + realTxt + "按净年化 " +
           (d.net * 100).toFixed(1) + "%、" + d.yrs + " 年" +
           (d.growthOn ? "，此为第 1 年金额，之后逐年 +" + (d.growth * 100).toFixed(1) + "%" : "") +
           (d.stop > 0 && d.stop < d.yrs ? "，第 " + d.stop + " 年停投" +
@@ -903,9 +936,12 @@ export function mountCalculator() {
     }
     goalBtn.classList.toggle("hidden", goalMon == null);
   }
+  function goalPeriodAmount(monthly) {
+    return Math.ceil(monthly * 1200 / contribution.periods) / 100;
+  }
   function applyGoal(keepUndo) {
     if (goalMon == null) return;
-    var target = Math.min(goalMon, parseFloat(el.mon.n.max));
+    var target = Math.min(goalPeriodAmount(goalMon), Number(el.mon.n.max));
     if (parseFloat(el.mon.n.value) === target) return;
     if (!keepUndo) {
       undoState = getState();
@@ -1515,7 +1551,7 @@ export function mountCalculator() {
       if (goalAmt > 0) {
         var histGoal = backtest(Object.assign({}, d, { goalTarget: goalAmt }), key, null, false, false);
         var probText = !histGoal.err
-          ? "\n按现在填的每月定投 " + Math.round(d.mon).toLocaleString("zh-CN") + " 元，历史滚动窗口中期末账户余额达标 " +
+          ? "\n按等效每月投入 " + formatContribution(d.mon) + " 元，历史滚动窗口中期末账户余额达标 " +
             pctTxt(histGoal.goalPct).replace("&lt;", "<").replace("&gt;", ">") + "（" + histGoal.count + " 个窗口；非未来概率）。"
           : "\n" + histGoal.err;
         if (goalBaseText) goalOut.textContent = goalBaseText + probText;
@@ -1562,6 +1598,9 @@ export function mountCalculator() {
     syncIdx();
     syncStopRange();
     var d = compute();
+    var frequencyBasis = contribution === frequencies.daily ? "（按每年 252 个交易日）" :
+      contribution === frequencies.weekly ? "（按每年 52 周）" : "";
+    document.getElementById("frequency-equivalent").textContent = "等效每月 " + formatContribution(d.mon) + " 元" + frequencyBasis + "。";
     stageChain.textContent = d.stDesc;
     drawSummary(d);
     drawGoal(d);

@@ -31,6 +31,38 @@ test('production build runs the calculator and restores legacy share links', asy
     assert.notEqual(await hero.innerText(), original);
     await page.reload();
     assert.equal(await page.locator('#n_mon').inputValue(), '9000');
+    const frequency = page.getByLabel('定投频率');
+    await page.locator('#n_mon').fill('1092');
+    const monthlyHero = await hero.innerText();
+    await frequency.selectOption('weekly');
+    assert.equal(await page.locator('#n_mon').inputValue(), '252');
+    assert.equal(await hero.innerText(), monthlyHero);
+    await frequency.selectOption('daily');
+    assert.equal(await page.locator('#n_mon').inputValue(), '52');
+    assert.equal(await hero.innerText(), monthlyHero);
+    await page.locator('#n_mon').fill('100');
+    assert.match(await page.locator('#frequency-equivalent').innerText(), /2,100 元.*252/);
+    assert.notEqual(await hero.innerText(), monthlyHero);
+    await page.locator('#n_mon').fill('52');
+    await page.reload();
+    assert.equal(await frequency.inputValue(), 'daily');
+    assert.equal(await page.locator('#n_mon').inputValue(), '52');
+    await page.getByRole('button', { name: '月投 3000，投 10 年' }).click();
+    assert.equal(await frequency.inputValue(), 'monthly');
+    assert.equal(await page.locator('#n_mon').inputValue(), '3000');
+    await page.locator('#b_undo').click();
+    assert.equal(await frequency.inputValue(), 'daily');
+    assert.equal(await hero.innerText(), monthlyHero);
+    assert.equal(await page.locator('#sec-params').evaluate(panel => panel.scrollWidth <= panel.clientWidth), true);
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async url => { window.copiedShareUrl = url; } },
+    }));
+    await page.locator('#b_share').click();
+    const sharedUrl = await page.evaluate(() => window.copiedShareUrl);
+    await page.goto(sharedUrl);
+    await page.reload();
+    assert.equal(await frequency.inputValue(), 'daily');
+    assert.equal(await page.locator('#n_mon').inputValue(), '52');
     const chart = page.locator('#chartview');
     const table = page.locator('#tableview');
     await page.locator('#v_table').click();
@@ -48,6 +80,7 @@ test('production build runs the calculator and restores legacy share links', asy
     await page.goto(url + hash);
     await page.reload();
     assert.equal(await page.locator('#n_mon').inputValue(), '2500');
+    assert.equal(await frequency.inputValue(), 'monthly');
     assert.equal(await page.locator('#s_btidx').inputValue(), 'qqq');
     await page.waitForFunction(() => document.getElementById('btgrid').children.length > 0);
     assert.deepEqual(errors, []);

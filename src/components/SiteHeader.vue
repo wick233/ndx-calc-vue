@@ -15,5 +15,5 @@
       <a class="btn" href="/top100" style="text-decoration: none">Top100</a>
     </div>
   </header>
-  <p class="sub">按月复利计算。设定本金、每月定投、预期年化与费率，看十年后的构成。</p>
+  <p class="sub">按月复利计算。设定本金、定投金额和频率、预期年化与费率，查看投资结果。</p>
 </template>

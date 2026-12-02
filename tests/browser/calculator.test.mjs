@@ -37,6 +37,11 @@ test('production build runs the calculator and restores legacy share links', asy
       fields.map(field => field.getBoundingClientRect().top));
     assert.equal(rows.length, 5);
     assert.equal(new Set(rows).size, 1);
+    const alignment = await page.locator('#sec-params > .controls .row').evaluateAll(rows =>
+      rows.map(row => row.getBoundingClientRect().top));
+    assert.equal(new Set(alignment).size, 1);
+    const amountBox = page.locator('.contribution-field');
+    assert.equal(await amountBox.locator('#n_mon, #s_frequency').count(), 2);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('#n_mon').fill('1092');
     const monthlyHero = await hero.innerText();

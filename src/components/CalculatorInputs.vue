@@ -18,15 +18,15 @@
         <input type="range" id="r_lump" aria-label="初始本金滑块" min="0" max="1000000" step="5000" value="100000">
       </div>
       <div class="ctrl">
-        <div class="contribution-heading">
-          <label for="n_mon">定投金额</label>
+        <label for="n_mon">定投金额</label>
+        <div class="row contribution-field">
+          <input type="number" id="n_mon" inputmode="decimal" min="0" max="100000" step="0.01" value="4167" aria-describedby="frequency-note">
           <select id="s_frequency" aria-label="定投频率" aria-describedby="frequency-note">
-            <option value="monthly">每月</option>
-            <option value="weekly">每周</option>
-            <option value="daily">每日（交易日）</option>
+            <option value="monthly">元/月</option>
+            <option value="weekly">元/周</option>
+            <option value="daily">元/交易日</option>
           </select>
         </div>
-        <div class="row"><input type="number" id="n_mon" inputmode="decimal" min="0" max="100000" step="0.01" value="4167" aria-describedby="frequency-note"><span class="unit" id="contribution-unit">元/月</span></div>
         <input type="range" id="r_mon" aria-label="每月定投滑块" min="0" max="30000" step="100" value="4167">
       </div>
       <div class="ctrl">

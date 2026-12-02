@@ -64,9 +64,9 @@ export function mountCalculator() {
   }
 
   var frequencies = {
-    monthly: { label: "每月", unit: "月", periods: 12 },
-    weekly: { label: "每周", unit: "周", periods: 52 },
-    daily: { label: "每交易日", unit: "交易日", periods: 252 },
+    monthly: { label: "每月", periods: 12 },
+    weekly: { label: "每周", periods: 52 },
+    daily: { label: "每交易日", periods: 252 },
   };
   var contribution = frequencies.monthly;
   var monthlyInputMax = Number(el.mon.n.max), monthlySliderMax = Number(el.mon.r.max);
@@ -79,7 +79,6 @@ export function mountCalculator() {
     el.mon.n.max = Math.floor(monthlyInputMax * 1200 / contribution.periods) / 100;
     el.mon.r.max = Math.floor(monthlySliderMax * 12 / contribution.periods);
     el.mon.r.step = contribution === frequencies.monthly ? monthlySliderStep : 1;
-    document.getElementById("contribution-unit").textContent = "元/" + contribution.unit;
     el.mon.r.setAttribute("aria-label", contribution.label + "定投滑块");
   }
   SIMPLE.frequency.addEventListener("change", function () {

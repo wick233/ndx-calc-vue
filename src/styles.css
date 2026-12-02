@@ -149,10 +149,20 @@ h2 { font-size: 14px; font-weight: 600; margin: 0; }
   color: var(--text-primary); background: var(--field);
   border: 1px solid var(--border); border-radius: 8px;
 }
-#sec-params > .controls > .ctrl > label { display: flex; align-items: center; min-height: 28px; }
-.contribution-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
-.contribution-heading label { margin: 0; white-space: nowrap; }
-.contribution-heading select { width: auto; min-width: 0; min-height: 28px; padding: 2px 4px; font-size: 12px; }
+.ctrl .contribution-field {
+  align-items: stretch; gap: 0; background: var(--field);
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.contribution-field input[type=number], .contribution-field select {
+  min-width: 0; background: transparent; border: 0;
+}
+.contribution-field input[type=number] { flex: 1; padding-block: 7px; }
+.contribution-field select {
+  width: auto; flex: none; padding: 0 5px;
+  border-inline-start: 1px solid var(--border); border-radius: 0 7px 7px 0;
+  color: var(--text-secondary); font-size: 13px; cursor: pointer;
+}
+.contribution-field option { background: var(--field); color: var(--text-primary); }
 
 /* ---- 进阶设定折叠区 & 回测口径折叠区 ---- */
 .adv-box {
@@ -327,8 +337,8 @@ dialog::backdrop {
   .seg .btn { min-height: 40px; }
   .ctrl input[type=number], .ctrl input[type=month], .ctrl select,
   .optrow input[type=number], .stage-row input { min-height: 48px; }
-  #sec-params > .controls > .ctrl > label { min-height: 44px; }
-  .contribution-heading select { min-height: 44px; font-size: 16px; }
+  .ctrl .contribution-field input[type=number], .ctrl .contribution-field select { min-height: 46px; }
+  .contribution-field select { font-size: 16px; }
   .optrow input[type=checkbox] { width: 20px; height: 20px; }
   .adv-box > summary, .method-box > summary { min-height: 44px; display: flex; align-items: center; }
   .stage-row { grid-template-columns: 34px 68px auto 96px 26px 44px; }

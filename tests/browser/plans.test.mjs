@@ -117,7 +117,7 @@ test('sends a Bark test without credentials and handles a failed delivery', () =
 }));
 
 test('handles missing configuration, denied access, and safe login links', () => withPage(async ({ page, origin, mockApi }) => {
-  const login = page.getByRole('link', { name: '前往登录' });
+  const login = page.getByRole('link', { name: '用 GitHub 登录' });
   const alert = page.getByRole('alert');
   let status = 503;
   let loginUrl;
@@ -129,16 +129,40 @@ test('handles missing configuration, denied access, and safe login links', () =>
   status = 403;
   loginUrl = 'https://private.example/plans';
   await retry.click();
-  await alert.filter({ hasText: '无权访问' }).waitFor();
+  await alert.filter({ hasText: '请从正式域名打开' }).waitFor();
   assert.equal(await login.count(), 0);
   status = 401;
   loginUrl = 'http://private.example/plans';
   await retry.click();
   await alert.filter({ hasText: '请登录' }).waitFor();
   assert.equal(await login.count(), 0);
-  loginUrl = 'https://private.example/plans';
+  loginUrl = '/api/plans/login';
   await retry.click();
   await login.waitFor();
   assert.equal(await login.getAttribute('href'), loginUrl);
   assert.equal(await page.getByRole('button', { name: '发送 Bark 测试通知' }).count(), 0);
+}));
+
+test('starts login via top-level navigation, shows denial, and clears private UI on logout', () => withPage(async ({ page, origin, mockApi, requests }) => {
+  let authorized = false;
+  mockApi(route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/login')) return route.fulfill({ status: 303, headers: { Location: '/plans?login=denied' } });
+    if (path.endsWith('/logout')) {
+      authorized = false;
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill(authorized ? { json: { plans: [], barkConfigured: true } } : { status: 401, json: { loginUrl: '/api/plans/login' } });
+  });
+  await page.goto(`${origin}/plans`);
+  const login = page.getByRole('link', { name: '用 GitHub 登录' });
+  await login.click();
+  await page.getByRole('alert').filter({ hasText: '这个 GitHub 账号没有权限' }).waitFor();
+  assert.equal(new URL(page.url()).search, '');
+  authorized = true;
+  await page.reload();
+  await page.getByRole('button', { name: '退出登录' }).click();
+  await login.waitFor();
+  assert.equal(await page.getByLabel('美股代码').count(), 0);
+  assert.deepEqual(requests.slice(-2), [{ method: 'POST', path: '/api/plans/logout', body: null }, { method: 'GET', path: '/api/plans', body: null }]);
 }));

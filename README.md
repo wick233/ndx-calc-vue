@@ -1,6 +1,6 @@
 # 纳指定投计算器 · Vue 版
 
-此目录是原静态项目的独立迁移副本。公开计算器仍是 Vue 3 + Vite 静态站点。可选的「我的定投」需要 Cloudflare Access、D1 和一个独立的定时 Worker。
+此目录是原静态项目的独立迁移副本。公开计算器仍是 Vue 3 + Vite 静态站点。可选的「我的定投」使用 GitHub 登录、Cloudflare D1 和一个独立的定时 Worker，不需要 Zero Trust。
 
 ## 本地运行
 
@@ -45,11 +45,11 @@ npm run preview
 
 ## 开通「我的定投」
 
-1. 为新 Pages 项目绑定自己的 HTTPS 域名，不用旧站域名。在 Zero Trust / Access 创建 Self-hosted 应用，用同一个应用保护该域名的 `/plans`、`/plans/*`、`/api/plans` 和 `/api/plans/*`，登录方式可用邮箱一次性 PIN，只允许自己的邮箱，不开启 Bypass。保留根路径公开。后端还会独立验证 Access JWT 和邮箱，`pages.dev` 及预览地址不能访问计划数据。
+1. 在 GitHub 的 [OAuth Apps](https://github.com/settings/developers) 页面新建 OAuth App。Homepage URL 填 `https://ndx-calc-vue.pages.dev`，Authorization callback URL 填 `https://ndx-calc-vue.pages.dev/api/plans/callback`。可用自己的 HTTPS 域名替代，但须同时替换这两个地址和下面的 `PLANS_ORIGIN`。无需开启 Device Flow，也不用申请个人访问令牌。
 2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID，在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`。
-3. 在新 Pages 项目的生产设置中将该 D1 绑定为 `PLANS_DB`，设置变量 `PLANS_ORIGIN`（例如 `https://calc.example.com`）、`ACCESS_TEAM_DOMAIN`（例如 `team.cloudflareaccess.com`，不带协议）、`ACCESS_AUD`（应用的 AUD）、`ACCESS_EMAIL`（允许的邮箱）。添加加密变量 `BARK_DEVICE_KEY`（只填 App 推送地址中的设备 Key，不是完整地址）；自建 Bark 可另设 `BARK_PUSH_URL` 为 HTTPS 的 `/push` 接口。然后重新部署 Pages，建议设置 Functions 为 fail closed。
+3. 在新 Pages 项目的生产设置中将该 D1 绑定为 `PLANS_DB`，添加变量 `PLANS_ORIGIN`（如 `https://ndx-calc-vue.pages.dev`）、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`（允许的 GitHub 数字账号 ID，`wick233` 为 `137083610`）。把 OAuth App 生成的 `GITHUB_CLIENT_SECRET` 添加为加密变量，不要写入 Git 或 Vue 环境变量。另加密配置 `BARK_DEVICE_KEY`（只填设备 Key）；自建 Bark 可另设 `BARK_PUSH_URL` 为 HTTPS 的 `/push` 接口。然后重新部署 Pages，建议设置 Functions 为 fail closed。已建 D1 也需执行上一步迁移以添加会话表，现有定投计划不变。
 4. 用 `npx wrangler deploy --config wrangler.plans.local.jsonc` 部署独立的定时 Worker。执行 `npx wrangler secret put BARK_DEVICE_KEY --config wrangler.plans.local.jsonc` 在 Worker 里配置同一设备 Key；自建 Bark 时还需在 Worker 中设置同样的 `BARK_PUSH_URL`。无需给 Worker 分配公开路由。
-5. 从自定义域名打开「我的定投」，确认 Access 只能由允许的邮箱登录。先点「发送测试通知」确认手机收到，再创建一个近日到期的计划验证定时推送；退出登录后确认 API 拒绝访问，并检查计算器仍可公开访问。
+5. 从正式站打开「我的定投」，点「用 GitHub 登录」，确认只有指定账号能访问计划，其他账号和预览域名均无法读取数据。退出会撤销当前会话；未主动退出的会话七天后失效。登录后先发送 Bark 测试通知，再用一个近日到期的计划验证定时推送，并确认计算器始终公开。
 
 提醒采用北京时间，默认每月，可改每周；一个月没有指定日期时取该月末，遇休市再顺延。提醒时间不等同于美国开盘时间。通知只提醒手动买入，不连接券商。定时重试可能在推送已被接收但服务器没收到确认时重复发送；支持通知 ID 的 Bark 版本可以合并同一次提醒。不要把 Bark Key 放进 Vue 环境变量、Git 或聊天。
 

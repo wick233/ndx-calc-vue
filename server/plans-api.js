@@ -1,4 +1,4 @@
-import { accessConfigured, authenticate, plansOrigin } from './plans-auth.js';
+import { authConfigured, authenticate, completeLogin, endSession, plansOrigin, startLogin } from './plans-auth.js';
 import { barkConfigured, sendBark } from './bark.js';
 import { nextReminder, normalizePlan } from './plans-schedule.js';
 
@@ -25,11 +25,9 @@ async function readInput(request) {
 
 export async function handlePlans(request, env, deps = {}) {
   const origin = plansOrigin(env);
-  if (!accessConfigured(env) || !env.PLANS_DB) return error('定投服务尚未配置', 503);
+  if (!authConfigured(env) || !env.PLANS_DB) return error('定投服务尚未配置', 503);
   const url = new URL(request.url);
-  if (url.origin !== origin || !await (deps.authenticate ?? authenticate)(request, env)) {
-    return reply({ error: '请先登录', loginUrl: origin + '/plans' }, 401);
-  }
+  if (url.origin !== origin) return error('请使用定投服务的正式域名', 403);
   const { method } = request;
   const path = url.pathname.replace(/\/$/, '');
   const base = '/api/plans';
@@ -37,6 +35,12 @@ export async function handlePlans(request, env, deps = {}) {
   const db = env.PLANS_DB;
   const now = (deps.now ?? Date.now)();
   try {
+    if (path === `${base}/login` && method === 'GET') return await startLogin(env, now);
+    if (path === `${base}/callback` && method === 'GET') return await completeLogin(request, env, now, deps.fetcher);
+    if (path === `${base}/logout` && method === 'POST') return await endSession(request, env);
+    if (!await (deps.authenticate ?? authenticate)(request, env, now)) {
+      return reply({ error: '请先登录', loginUrl: `${base}/login` }, 401);
+    }
     if (path === base && method === 'GET') {
       const { results } = await db.prepare('SELECT * FROM plans ORDER BY created_at DESC, id').bind().all();
       return reply({ plans: results.map(publicPlan), barkConfigured: barkConfigured(env) });

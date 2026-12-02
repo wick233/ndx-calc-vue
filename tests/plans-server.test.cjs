@@ -13,7 +13,7 @@ function db() {
   } }; } };
 }
 const now = Date.parse('2026-12-02T00:00:00Z');
-const env = { PLANS_ORIGIN: 'https://plans.example.com', ACCESS_TEAM_DOMAIN: 'team.cloudflareaccess.com', ACCESS_AUD: 'aud', ACCESS_EMAIL: 'me@example.com', BARK_DEVICE_KEY: 'fixture-only', };
+const env = { PLANS_ORIGIN: 'https://plans.example.com', GITHUB_CLIENT_ID: 'test-client', GITHUB_CLIENT_SECRET: 'test-secret', GITHUB_ALLOWED_USER_ID: '42', BARK_DEVICE_KEY: 'fixture-only' };
 const plan = { symbol: 'QQQ', amount: 100, currency: 'USD', day: 3, time: '09:00', frequency: 'monthly' };
 function request(path, method = 'GET', body, origin = env.PLANS_ORIGIN) {
   return new Request(`${env.PLANS_ORIGIN}${path}`, { method, headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

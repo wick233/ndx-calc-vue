@@ -2,6 +2,7 @@
 import { nextTick, onMounted, ref } from 'vue';
 
 const endpoint = '/api/plans';
+const loginPath = `${endpoint}/login`;
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -23,32 +24,19 @@ const form = ref(newPlan());
 
 class RequestError extends Error {}
 
-function httpsLoginUrl(value) {
-  if (typeof value !== 'string') return '';
-  try {
-    const url = new URL(value);
-    if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
-  } catch { /* Ignore invalid login URLs. */ }
-  return '';
-}
-
 function resetForm() {
   form.value = newPlan();
   editing.value = null;
 }
 
 async function request(path, options) {
-  // Don't follow an Access redirect via fetch; login requires a top-level navigation.
   const response = await fetch(path, { redirect: 'manual', cache: 'no-store', ...options });
-  if (response.status === 401 || response.status === 403 || response.type === 'opaqueredirect') {
-    const denied = response.status === 403;
+  if (response.status === 401 || response.status === 403) {
     plans.value = null;
     resetForm();
-    if (!denied) {
-      const data = await response.json().catch(() => null);
-      loginUrl.value = httpsLoginUrl(data?.loginUrl);
-    }
-    throw new RequestError(denied ? '当前账户无权访问定投计划。' : '请登录后查看定投计划。如未跳转，请通过正式域名打开此页面。');
+    const data = await response.json().catch(() => null);
+    loginUrl.value = response.status === 401 && data?.loginUrl === loginPath ? loginPath : '';
+    throw new RequestError(response.status === 403 ? '无法访问定投计划，请从正式域名打开。' : '请登录后查看定投计划。');
   }
   if (response.status === 503) {
     throw new RequestError(path === `${endpoint}/test` ? 'Bark 通知服务尚未配置。' : '定投提醒服务尚未配置。');
@@ -57,7 +45,7 @@ async function request(path, options) {
   return response.json();
 }
 
-async function loadPlans() {
+async function loadPlans(feedback = '') {
   loading.value = true;
   error.value = '';
   loginUrl.value = '';
@@ -67,9 +55,26 @@ async function loadPlans() {
     plans.value = data.plans;
     barkConfigured.value = data.barkConfigured;
   } catch (cause) {
-    error.value = cause instanceof RequestError ? cause.message : '无法读取定投计划，请稍后重试。';
+    error.value = loginUrl.value && feedback ? feedback : cause instanceof RequestError ? cause.message : '无法读取定投计划，请稍后重试。';
   } finally {
     loading.value = false;
+  }
+}
+
+async function logout() {
+  if (pending.value) return;
+  pending.value = true;
+  try {
+    await request(`${endpoint}/logout`, { method: 'POST' });
+    plans.value = null;
+    resetForm();
+    status.value = '';
+    await loadPlans();
+  } catch {
+    error.value = '无法退出登录，请稍后重试。';
+    feedbackArea.value = 'session';
+  } finally {
+    pending.value = false;
   }
 }
 
@@ -174,7 +179,10 @@ function nextReminder(nextAt) {
 
 onMounted(() => {
   document.title = '定投提醒';
-  loadPlans();
+  const result = new URLSearchParams(window.location.search).get('login');
+  const feedback = result === 'denied' ? '这个 GitHub 账号没有权限，请切换账号后重试。' : result === 'failed' ? 'GitHub 登录未完成，请重新登录。' : '';
+  if (feedback) window.history.replaceState(null, '', '/plans');
+  loadPlans(feedback);
 });
 </script>
 
@@ -182,14 +190,17 @@ onMounted(() => {
   <main class="wrap plans-page">
     <header>
       <h1>定投提醒</h1>
-      <a href="/" class="btn">返回计算器</a>
+      <div class="plans-row">
+        <a href="/" class="btn">返回计算器</a>
+        <button v-if="plans" class="btn" type="button" :disabled="pending" @click="logout">退出登录</button>
+      </div>
     </header>
     <p class="sub">私人定投计划 · 所有时间均为北京时间（Asia/Shanghai）。提醒不会自动下单。</p>
     <p v-if="loading" role="status">正在加载定投计划…</p>
-    <p v-if="!plans && error" role="alert">{{ error }}</p>
+    <p v-if="error && (!plans || feedbackArea === 'session')" role="alert">{{ error }}</p>
     <div v-if="!plans && error && !loading" class="plans-row">
-      <a v-if="loginUrl" :href="loginUrl" class="btn">前往登录</a>
-      <button class="btn" type="button" @click="loadPlans">重新加载</button>
+      <a v-if="loginUrl" :href="loginUrl" class="btn">用 GitHub 登录</a>
+      <button class="btn" type="button" @click="loadPlans()">重新加载</button>
     </div>
     <template v-if="plans">
       <section class="plans-panel" aria-labelledby="plans-list-title">

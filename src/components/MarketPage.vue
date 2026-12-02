@@ -21,8 +21,8 @@ const points = computed(() => {
   return range.value ? full.slice(-range.value) : full;
 });
 const chartTitle = computed(() => isQqq.value
-  ? `QQQ ${adjusted.value ? '月末复权价' : '月末收盘价'}`
-  : `${active.value?.code} 季末单位净值`);
+  ? (adjusted.value ? '月末复权价' : '月末收盘价')
+  : '季末单位净值');
 const latest = computed(() => points.value.at(-1));
 const qqqSource = window.QQQ_DATA?.source;
 const widgetUrl = 'https://www.tradingview.com/widgetembed/?symbol=SSE%3A513650&interval=D&locale=zh_CN';
@@ -112,10 +112,8 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
         <p v-if="latest" class="market-value">
           <strong>{{ latest.value.toFixed(isQqq ? 2 : 4) }}</strong> {{ active.currency }} · {{ latest.date }}
         </p>
-        <figure v-if="latest">
-          <MarketChart :points="points" :label="`${chartTitle}（${active.currency}）`" :digits="isQqq ? 0 : 2" />
-          <figcaption class="market-range"><span>{{ points[0].date }}</span><span>{{ latest.date }}</span></figcaption>
-        </figure>
+        <MarketChart v-if="latest" :points="points" :symbol="active.code" :axis-title="chartTitle"
+          :currency="active.currency" :monthly="isQqq" />
         <p v-else role="status">QQQ 月度数据暂不可用。</p>
         <p v-if="isQqq" class="market-note">项目月度数据{{ latest && qqqSource ? ` · 来源 ${qqqSource}` : '' }}。收盘价经过拆股调整，复权价计入分红再投资。</p>
         <template v-else>
@@ -155,12 +153,11 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
 .market-panel { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); padding: clamp(12px, 3vw, 22px); margin-bottom: 14px; }
 .market-panel label { display: block; margin-bottom: 6px; }
 .market-panel input { width: 100%; box-sizing: border-box; font: inherit; color: var(--text-primary); background: var(--field); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
-.market-note, .market-range { color: var(--text-secondary); font-size: 13px; margin: 5px 0; }
+.market-note { color: var(--text-secondary); font-size: 13px; margin: 5px 0; }
 .market-search-hint { margin: 0 0 12px; padding-inline-start: 1.4em; line-height: 1.55; }
 .market-value { margin: 14px 0 2px; }
 .market-value strong { font: 600 24px var(--font-mono); }
-.market-panel figure { margin: 0; }
-.market-range { display: flex; justify-content: space-between; padding-left: 10%; }
+
 .market-panel a:not(.btn) { color: var(--text-primary); }
 .market-panel .btn[aria-pressed="true"] { background: var(--field); }
 .market-reports { margin: 12px 0; }

@@ -88,6 +88,39 @@ test('finds public instrument charts and carries a selection through login', () 
   assert.equal(await page.locator('#plan-fund').inputValue(), '');
 }));
 
+test('market charts show responsive date axes and accurate monthly and quarterly readouts', () => withPage(async ({ page, origin }) => {
+  await page.goto(`${origin}/market`);
+  await page.getByRole('button', { name: '近一年' }).click();
+  const monthly = page.getByRole('img', { name: /QQQ 月末收盘价/ });
+  assert.equal(await monthly.getByText('月末收盘价 (USD)', { exact: true }).count(), 1);
+  assert.ok(await monthly.locator('.chart-y-tick').count() >= 4);
+  const mobileTicks = await monthly.locator('.chart-x-tick').allTextContents();
+  assert.ok(mobileTicks.length >= 3);
+  assert.ok(mobileTicks.every(date => /^\d{4}-\d{2}$/.test(date)));
+  await monthly.focus();
+  await monthly.press('End');
+  const close = await page.evaluate(() => ({ date: window.QQQ_DATA.end, value: window.QQQ_DATA.closes.at(-1).toFixed(2), adjusted: window.QQQ_DATA.adjusted.at(-1).toFixed(2) }));
+  await page.getByText(`${close.date} · QQQ ${close.value} USD`, { exact: true }).waitFor();
+  await page.getByRole('button', { name: '含分红复权' }).click();
+  const adjusted = page.getByRole('img', { name: /QQQ 月末复权价/ });
+  await adjusted.focus();
+  await adjusted.press('End');
+  await page.getByText(`${close.date} · QQQ ${close.adjusted} USD`, { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForFunction(count => document.querySelectorAll('.chart-x-tick').length > count, mobileTicks.length);
+
+  await page.getByRole('searchbox').fill('021000');
+  const quarterly = page.getByRole('img', { name: /021000 季末单位净值/ });
+  assert.equal(await quarterly.getByText('季末单位净值 (CNY)', { exact: true }).count(), 1);
+  assert.equal(await quarterly.locator('.chart-point').count(), 4);
+  await quarterly.focus();
+  await quarterly.press('ArrowRight');
+  await page.getByText('2026-03-31 · 021000 1.9022 CNY', { exact: true }).waitFor();
+  await quarterly.locator('.chart-point').last().hover();
+  await page.getByText('2026-09-30 · 021000 2.3427 CNY', { exact: true }).waitFor();
+}));
+
 test('public market covers exchange symbols and links to off-exchange NAV', () => withPage(async ({ page, origin, requests }) => {
   await page.goto(`${origin}/market`);
   const region = page.getByRole('region', { name: '场内公开行情' });
@@ -113,6 +146,7 @@ test('public market covers exchange symbols and links to off-exchange NAV', () =
 }));
 
 test('Top100 route loads independently and keeps its API under a dedicated prefix', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const days = ['2026-11-02', '2026-11-05', '2026-11-10', '2026-11-16', '2026-11-20', '2026-11-25', '2026-12-01'];
   const symbols = [
     { rank: 1, symbol: 'AAPL', name: 'Apple', market_cap_b: 3350, sector: '科技' },
     { rank: 2, symbol: 'MSFT', name: 'Microsoft', market_cap_b: 3120, sector: '科技' },
@@ -122,8 +156,14 @@ test('Top100 route loads independently and keeps its API under a dedicated prefi
     if (url.pathname === '/api/top100/indices') return route.fulfill({ json: [{ id: 'top100', name: '市值 Top100' }, { id: 'sp500', name: '标普500' }, { id: 'ndx100', name: '纳指100' }] });
     if (url.pathname === '/api/top100/stocks') return route.fulfill({ json: symbols });
     if (url.pathname === '/api/top100/rank') return route.fulfill({ json: symbols.map(row => ({ ...row, chg_pct: 2.1, price: 200 })) });
-    if (url.pathname === '/api/top100/stock/AAPL') return route.fulfill({ json: { bars: [['2026-12-01', 200, 201], ['2026-12-02', 201, 205]] } });
+    if (url.pathname === '/api/top100/stock/AAPL') return route.fulfill({ json: { bars: days.map((day, i) => [day, 200, 200 + i]) } });
     if (url.pathname === '/api/top100/fundamentals/AAPL') return route.fulfill({ json: { ticker: 'AAPL', name: 'Apple Inc.', sector: '科技', business_summary: '苹果公司简介' } });
+    if (url.pathname === '/api/top100/compare') return route.fulfill({ json: {
+      series: {
+        AAPL: { data: [[Date.parse(days[0]), 200], [Date.parse(days.at(-1)), 220]] },
+        MSFT: { data: [[Date.parse(days[0]), 300], [Date.parse(days.at(-1)), 270]] },
+      }, comparisonReturns: { AAPL: 10, MSFT: -10 },
+    } });
     return route.fulfill({ status: 404, json: { detail: 'unexpected route' } });
   });
   await page.goto(`${origin}/top100`);
@@ -135,6 +175,30 @@ test('Top100 route loads independently and keeps its API under a dedicated prefi
   ]);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   assert.equal(await page.locator('#n_mon, #btgrid').count(), 0);
+  const chart = page.getByRole('img', { name: 'AAPL 价格走势' });
+  assert.ok(await chart.locator('.chart-y-tick').count() >= 4);
+  assert.ok(await chart.locator('.chart-x-tick').count() >= 3);
+  await chart.focus();
+  await chart.press('ArrowRight');
+  await page.getByText('2026-11-05 · AAPL 201.00 USD').waitFor();
+  const mobileTicks = await chart.locator('.chart-x-tick').count();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForFunction(count => document.querySelectorAll('.chart-x-tick').length > count, mobileTicks);
+  await chart.hover({ position: { x: 120, y: 60 } });
+  await page.getByText(/AAPL \d+\.\d{2} USD/).waitFor();
+
+  await page.getByRole('button', { name: '多股对比' }).click();
+  await page.getByRole('button', { name: /AAPL Apple/ }).click();
+  await page.getByRole('button', { name: /MSFT Microsoft/ }).click();
+  await page.getByRole('button', { name: '加载对比' }).click();
+  const compare = page.getByRole('img', { name: '多家公司相对走势' });
+  await compare.waitFor();
+  assert.ok((await compare.locator('.chart-y-tick').allTextContents()).some(label => label === '0%'));
+  const lines = await compare.locator('polyline').evaluateAll(items => items.map(item => ({ points: item.getAttribute('points'), color: getComputedStyle(item).stroke })));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].points.split(' ')[0], lines[1].points.split(' ')[0]);
+  assert.notEqual(lines[0].points.split(' ').at(-1), lines[1].points.split(' ').at(-1));
+  assert.notEqual(lines[0].color, lines[1].color);
 }));
 
 test('creates, edits, pauses, and resumes a plan using the API contract', () => withPage(async ({ page, origin, requests, mockApi }) => {

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
+import QuoteChart from './QuoteChart.vue';
 
 const indices = ref([]);
 const index = ref('top100');
@@ -26,16 +27,15 @@ const filteredStocks = computed(() => {
   return result;
 });
 const selectedStock = computed(() => stocks.value.find(item => item.symbol === selected.value));
-const chartPoints = computed(() => bars.value.map(bar => ({ date: bar[0], value: Number(bar[2]) })).filter(point => Number.isFinite(point.value)));
-const chart = computed(() => {
-  const values = chartPoints.value.map(point => point.value);
-  if (!values.length) return { line: '', low: 0, high: 0 };
-  const low = Math.min(...values);
-  const high = Math.max(...values);
-  const span = high - low || Math.max(high * 0.05, 1);
-  const line = values.map((value, i) => `${(i / Math.max(values.length - 1, 1)) * 100},${100 - ((value - low) / span) * 88 - 6}`).join(' ');
-  return { line, low, high };
-});
+const chartPoints = computed(() => bars.value.map(([date, , value]) => ({ date, time: Date.parse(date), value }))
+  .filter(point => Number.isFinite(point.time) && Number.isFinite(point.value)));
+const priceSeries = computed(() => [{ name: selected.value, points: chartPoints.value }]);
+const compareSeries = computed(() => Object.entries(comparison.value?.series ?? {}).flatMap(([name, series]) => {
+  const raw = series.data.filter(([time, price]) => Number.isFinite(time) && Number.isFinite(price) && price > 0);
+  if (!raw.length) return [];
+  const baseline = raw[0][1];
+  return [{ name, points: raw.map(([time, price]) => ({ time, value: (price / baseline - 1) * 100 })) }];
+}));
 const compareSymbols = computed(() => [...compareSelected.value]);
 
 async function api(path) {
@@ -153,12 +153,6 @@ function displayCap(value) {
   if (!value) return '—';
   return Number(value) >= 1000 ? `$${(value / 1000).toFixed(2)}T` : `$${Math.round(value)}B`;
 }
-function lineFor(points) {
-  const values = points.map(point => Number(point[1])).filter(Number.isFinite);
-  if (!values.length) return '';
-  const low = Math.min(...values); const high = Math.max(...values); const span = high - low || 1;
-  return points.filter(point => Number.isFinite(Number(point[1]))).map((point, i, list) => `${(i / Math.max(list.length - 1, 1)) * 100},${100 - ((point[1] - low) / span) * 88 - 6}`).join(' ');
-}
 
 watch(index, () => {
   selected.value = '';
@@ -216,14 +210,24 @@ onMounted(async () => {
           <section class="top100-card" aria-labelledby="top100-company-title">
             <div class="top100-company-heading"><div><p class="eyebrow">{{ selected }}</p><h2 id="top100-company-title">{{ profile?.name || selectedStock?.name || '选择一家公司' }}</h2><p class="top100-muted">{{ profile?.sector || selectedStock?.sector || '美国上市公司' }}<span v-if="profile?.industry"> · {{ profile.industry }}</span></p></div><div class="top100-price">{{ formatMoney(chartPoints.at(-1)?.value) }}<small>{{ chartPoints.at(-1)?.date || '等待行情' }}</small></div></div>
             <div class="top100-metrics"><div><small>区间表现</small><strong>{{ formatPercent(selectedStock?.chg_pct) }}</strong></div><div><small>市值</small><strong>{{ displayCap(selectedStock?.market_cap_b) }}</strong></div><div><small>数据截至</small><strong>{{ bars.at(-1)?.[0] || '—' }}</strong></div></div>
-            <div class="top100-chart-wrap"><svg v-if="chart.line" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" :aria-label="`${selected} 价格走势`"><line x1="0" x2="100" y1="94" y2="94" /><polyline :points="chart.line" /></svg><p v-else class="top100-muted">{{ loading ? '行情加载中…' : '暂无行情数据' }}</p></div>
-            <div class="top100-chart-label"><span>{{ chartPoints[0]?.date || '—' }}</span><span>{{ chartPoints.at(-1)?.date || '—' }}</span></div>
+            <div class="top100-chart-wrap">
+              <QuoteChart v-if="chartPoints.length" :series="priceSeries" :label="`${selected} 价格走势`" />
+              <p v-else class="top100-muted">{{ loading ? '行情加载中…' : '暂无行情数据' }}</p>
+            </div>
             <section v-if="profile?.business_summary" class="top100-profile"><h3>公司简介</h3><p>{{ profile.business_summary }}</p><small>资料以接口返回和项目内置中文简介为准；行情数据仅供参考。</small></section>
           </section>
         </template>
 
         <template v-else-if="mode === 'compare'">
-          <section class="top100-card"><h2>多股对比</h2><p class="top100-muted">在左侧选择 2 至 5 家公司，再点击加载对比。当前已选 {{ compareSymbols.length }} 家。</p><button class="btn" type="button" :disabled="compareSymbols.length < 2" @click="loadComparison">加载对比</button><div v-if="comparison" class="top100-chart-wrap"><svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="多家公司相对走势"><polyline v-for="(series, symbol) in comparison.series" :key="symbol" :points="lineFor(series.data)" /></svg></div><div class="top100-compare-grid"><div v-for="(value, symbol) in comparison?.comparisonReturns || {}" :key="symbol"><strong>{{ symbol }}</strong><span>{{ formatPercent(value) }}</span></div></div></section>
+          <section class="top100-card">
+            <h2>多股对比</h2>
+            <p class="top100-muted">在左侧选择 2 至 5 家公司，再点击加载对比。当前已选 {{ compareSymbols.length }} 家。</p>
+            <button class="btn" type="button" :disabled="compareSymbols.length < 2" @click="loadComparison">加载对比</button>
+            <div v-if="compareSeries.length" class="top100-chart-wrap">
+              <p class="top100-muted">各股以区间内首个可用收盘价为基准。</p>
+              <QuoteChart :series="compareSeries" label="多家公司相对走势" percent />
+            </div>
+          </section>
         </template>
 
         <template v-else>
@@ -237,7 +241,7 @@ onMounted(async () => {
 
 <style scoped>
 .top100-page { max-width: 1440px; margin: 0 auto; padding: 24px clamp(16px, 3vw, 36px); color: var(--text-primary); }
-.top100-header, .top100-company-heading, .top100-toolbar, .top100-rail-head, .top100-chart-label { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.top100-header, .top100-company-heading, .top100-toolbar, .top100-rail-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .top100-header { padding-bottom: 22px; border-bottom: 1px solid var(--border); } .top100-header h1 { margin: 4px 0; font-size: clamp(24px, 4vw, 38px); } .top100-subtitle, .top100-muted { color: var(--text-secondary); font-size: 13px; }
 .eyebrow { color: var(--text-secondary); font: 11px var(--font-mono); letter-spacing: .12em; margin: 0; } .top100-nav, .top100-tabs, .top100-toolbar > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .top100-tabs { padding: 14px 0; } .top100-layout { display: grid; grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); gap: 22px; } .top100-rail { min-width: 0; border-right: 1px solid var(--border); padding-right: 16px; }
@@ -247,8 +251,8 @@ onMounted(async () => {
 .top100-rank, .top100-size { color: var(--text-secondary); font: 12px var(--font-mono); } .top100-symbol small { display: block; color: var(--text-secondary); font-size: 11px; margin-top: 2px; } .top100-size { text-align: right; } .top100-content { min-width: 0; } .top100-toolbar { margin-bottom: 14px; align-items: flex-start; } .top100-card { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); padding: clamp(14px, 3vw, 24px); }
 .top100-company-heading { align-items: flex-start; } .top100-company-heading h2 { margin: 5px 0 3px; font-size: clamp(21px, 3vw, 30px); } .top100-price { font: 600 23px var(--font-mono); text-align: right; } .top100-price small { display: block; color: var(--text-secondary); font: 11px var(--font-mono); margin-top: 4px; }
 .top100-metrics { display: grid; grid-template-columns: repeat(3, 1fr); margin: 20px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); } .top100-metrics div { padding: 12px 10px 12px 0; border-right: 1px solid var(--border); } .top100-metrics div:last-child { border-right: 0; padding-left: 10px; } .top100-metrics small, .top100-metrics strong { display: block; } .top100-metrics small { color: var(--text-secondary); font-size: 12px; } .top100-metrics strong { margin-top: 4px; font: 600 14px var(--font-mono); }
-.top100-chart-wrap { height: 360px; margin-top: 14px; background: var(--field); border-radius: 8px; padding: 12px; } .top100-chart-wrap svg { width: 100%; height: 100%; } .top100-chart-wrap line { stroke: var(--border); } .top100-chart-wrap polyline { fill: none; stroke: var(--chart-line, #5979db); stroke-width: .7; vector-effect: non-scaling-stroke; } .top100-chart-label { color: var(--text-secondary); font: 11px var(--font-mono); margin-top: 5px; }
+.top100-chart-wrap { margin-top: 14px; background: var(--field); border-radius: 8px; padding: 12px; }
 .top100-profile { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 14px; } .top100-profile h3, .top100-mover-grid h3 { font-size: 15px; margin: 0 0 6px; } .top100-profile p { line-height: 1.7; margin: 0 0 6px; } .top100-profile small { color: var(--text-secondary); } .top100-error { padding: 10px 12px; margin-bottom: 12px; border: 1px solid #d99; color: #a33; background: #fff7f7; border-radius: 8px; }
 .top100-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-top: 12px; } .top100-compare-grid div { border-top: 1px solid var(--border); padding-top: 8px; } .top100-compare-grid span { display: block; font: 13px var(--font-mono); margin-top: 5px; } .top100-mover-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 18px; } .top100-mover-grid button { display: flex; justify-content: space-between; width: 100%; padding: 9px 0; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text-primary); text-align: left; } .positive { color: #28754f; } .negative { color: #b64c45; } .top100-footer { padding: 22px 0; color: var(--text-secondary); font-size: 12px; }
-@media (max-width: 760px) { .top100-page { padding-top: 14px; } .top100-header { align-items: flex-start; flex-direction: column; } .top100-layout { display: flex; flex-direction: column; } .top100-rail { border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 12px; } .top100-list { max-height: 300px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 7px; } .top100-stock { grid-template-columns: 23px 1fr; } .top100-size { display: none; } .top100-toolbar { flex-direction: column; align-items: stretch; } .top100-toolbar > div { justify-content: flex-start; } .top100-chart-wrap { height: 280px; } .top100-mover-grid { grid-template-columns: 1fr; gap: 20px; } }
+@media (max-width: 760px) { .top100-page { padding-top: 14px; } .top100-header { align-items: flex-start; flex-direction: column; } .top100-layout { display: flex; flex-direction: column; } .top100-rail { border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 12px; } .top100-list { max-height: 300px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 7px; } .top100-stock { grid-template-columns: 23px 1fr; } .top100-size { display: none; } .top100-toolbar { flex-direction: column; align-items: stretch; } .top100-toolbar > div { justify-content: flex-start; } .top100-mover-grid { grid-template-columns: 1fr; gap: 20px; } }
 </style>

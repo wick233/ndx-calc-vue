@@ -60,6 +60,7 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
       <nav class="market-row" aria-label="页面导航">
         <a href="/" class="btn">返回计算器</a>
         <a href="/plans" class="btn">定投提醒</a>
+        <a href="/qqq-frequency" class="btn">QQQ 定投频率对比</a>
       </nav>
     </header>
     <section class="market-panel" aria-label="查找标的">

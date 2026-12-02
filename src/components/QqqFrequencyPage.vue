@@ -1,0 +1,126 @@
+<script setup>
+import { onMounted, ref, shallowRef } from 'vue';
+import { compareQqqFrequencies, qqqCloseHistory } from '../core/qqq-frequency.js';
+
+const source = '/api/top100/stock/QQQ?range=5y&interval=1d';
+const labels = { daily: '每个交易日', weekly: '每周', monthly: '每月' };
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const money = value => dollars.format(value);
+const history = shallowRef(null);
+const result = shallowRef(null);
+const loading = ref(false);
+const loadError = ref(false);
+const formError = ref('');
+const start = ref('');
+const end = ref('');
+const budget = ref(1000);
+
+function calculate() {
+  formError.value = '';
+  try {
+    result.value = compareQqqFrequencies(history.value.prices, {
+      start: start.value, end: end.value, budget: Number(budget.value),
+    });
+  } catch (error) {
+    result.value = null;
+    formError.value = error.message;
+  }
+}
+
+async function load() {
+  loading.value = true;
+  loadError.value = false;
+  try {
+    const response = await fetch(source, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error();
+    history.value = qqqCloseHistory(await response.json());
+    start.value = history.value.defaultStart;
+    end.value = history.value.maxMonth;
+    calculate();
+  } catch {
+    loadError.value = true;
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(() => {
+  document.title = 'QQQ 定投频率对比 · 定投计算器';
+  load();
+});
+</script>
+
+<template>
+  <main class="wrap frequency-page">
+    <header>
+      <h1>QQQ 定投频率对比</h1>
+      <nav aria-label="页面导航">
+        <a class="btn" href="/">返回计算器</a>
+        <a class="btn" href="/market">行情</a>
+      </nav>
+    </header>
+    <p>用相同的月度预算，比较每个交易日、每周和每月买入 QQQ 的历史结果。</p>
+    <p v-if="loading" role="status">正在加载 QQQ 日线…</p>
+    <div v-if="loadError" class="frequency-panel">
+      <p role="alert">暂时无法加载 QQQ 日线。</p>
+      <button class="btn" type="button" @click="load">重新加载</button>
+    </div>
+    <form v-if="history" class="frequency-panel" @input="result = null; formError = ''" @submit.prevent="calculate">
+      <p id="frequency-coverage" class="note">可选月份 {{ history.minMonth }} 至 {{ history.maxMonth }}。日期按美国交易日，数据来自 Yahoo Finance。</p>
+      <div class="frequency-fields">
+        <label>每月预算（美元）<input v-model="budget" type="number" min="0.01" max="1000000" step="0.01" required></label>
+        <label>起始月份<input v-model="start" type="month" placeholder="YYYY-MM" :min="history.minMonth" :max="history.maxMonth" aria-describedby="frequency-coverage" required></label>
+        <label>结束月份<input v-model="end" type="month" placeholder="YYYY-MM" :min="history.minMonth" :max="history.maxMonth" aria-describedby="frequency-coverage" required></label>
+      </div>
+      <button class="btn" type="submit">计算对比</button>
+      <p v-if="formError" role="alert">{{ formError }}</p>
+    </form>
+    <section v-if="result" class="frequency-panel" aria-labelledby="frequency-results">
+      <h2 id="frequency-results">回测结果</h2>
+      <p class="note">{{ result.startDate }} 至 {{ result.endDate }} · 各方案累计投入 {{ money(result.contributed) }} · 期末收盘价 {{ money(result.endClose) }}</p>
+      <div class="frequency-results">
+        <article v-for="strategy in result.strategies" :key="strategy.id">
+          <h3>{{ labels[strategy.id] }}</h3>
+          <dl>
+            <div><dt>平均买入成本／股</dt><dd>{{ money(strategy.averageCost) }}</dd></div>
+            <div><dt>期末市值</dt><dd>{{ money(strategy.value) }}</dd></div>
+            <div><dt>盈亏</dt><dd>{{ money(strategy.gain) }}</dd></div>
+            <div><dt>盈亏／累计投入</dt><dd>{{ strategy.returnPct.toFixed(2) }}%</dd></div>
+            <div><dt>买入次数</dt><dd>{{ strategy.count }}</dd></div>
+          </dl>
+        </article>
+      </div>
+    </section>
+    <section class="frequency-panel" aria-labelledby="frequency-method">
+      <h2 id="frequency-method">买入规则</h2>
+      <ul>
+        <li>每月第一个交易日到账同一笔预算。每日在每个交易日买入，每周在回测期内该周首个交易日买入，每月在当月首个交易日买入。周一至周日算一周，跨月的一周只买一次。</li>
+        <li>每种方案把当月预算均分给该月的买入日，按日收盘价买入，允许碎股。用结束月份最后一个交易日的收盘价估值。</li>
+        <li>只比较美元价格变化。分红、交易费用、税、汇率和闲置现金利息均未计入。</li>
+      </ul>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+.frequency-page nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.frequency-page nav a { text-decoration: none; }
+.frequency-panel { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); padding: clamp(12px, 3vw, 22px); margin-block: 14px; }
+.frequency-panel h2 { font-size: 18px; margin: 0 0 8px; }
+.frequency-panel p { margin: 0 0 12px; }
+.frequency-panel .note { color: var(--text-secondary); font-size: 13px; }
+.frequency-fields, .frequency-results { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.frequency-fields { margin-bottom: 12px; }
+.frequency-fields label { display: grid; min-width: 0; gap: 6px; }
+.frequency-fields input { box-sizing: border-box; min-width: 0; width: 100%; min-height: 44px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); background: var(--field); font: inherit; }
+.frequency-results article { border: 1px solid var(--border); border-radius: 8px; padding: 12px; min-width: 0; }
+.frequency-results h3 { margin: 0 0 8px; }
+.frequency-results dl, .frequency-results dd { margin: 0; }
+.frequency-results dl div { display: flex; justify-content: space-between; flex-wrap: wrap; column-gap: 8px; padding-block: 4px; }
+.frequency-results dd { font-variant-numeric: tabular-nums; }
+.frequency-panel ul { padding-inline-start: 1.4em; margin: 0; }
+.frequency-panel li + li { margin-top: 5px; }
+@media (max-width: 720px) {
+  .frequency-fields, .frequency-results { grid-template-columns: minmax(0, 1fr); }
+}
+</style>

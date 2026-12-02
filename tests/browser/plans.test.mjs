@@ -49,6 +49,31 @@ test('the public calculator never fetches plans; its link opens only the reminde
   assert.equal(requests.length, 1);
 }));
 
+test('QQQ frequency comparison retries history and recomputes all three strategies', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  mockApi(route => route.fulfill({ status: 502, json: {} }));
+  await page.goto(`${origin}/market`);
+  await page.getByRole('link', { name: 'QQQ 定投频率对比' }).click();
+  await page.getByText('暂时无法加载 QQQ 日线。', { exact: true }).waitFor();
+  const closes = [['2024-02-29', 100], ['2024-03-01', 100], ['2024-03-04', 200],
+    ['2024-03-05', 100], ['2024-03-28', 200], ['2024-04-01', 200]];
+  mockApi(route => route.fulfill({ json: {
+    ticker: 'QQQ', interval: '1d', bars: closes.map(([date, close]) => [date, close, close, close, close, 1]),
+  } }));
+  await page.getByRole('button', { name: '重新加载' }).click();
+  await page.getByRole('heading', { name: '回测结果' }).waitFor();
+  await page.getByLabel('每月预算（美元）').fill('120');
+  await page.getByRole('button', { name: '计算对比' }).click();
+  const cards = page.getByRole('article');
+  assert.equal(await cards.count(), 3);
+  await cards.nth(0).getByText('$180.00', { exact: true }).waitFor();
+  await cards.nth(1).getByText('$160.00', { exact: true }).waitFor();
+  await cards.nth(2).getByText('$240.00', { exact: true }).waitFor();
+  assert.equal(await page.locator('#n_mon').count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(({ path }) => path === '/api/top100/stock/QQQ?range=5y&interval=1d'));
+}));
+
 test('finds public instrument charts and carries a selection through login', () => withPage(async ({ page, origin, requests, mockApi }) => {
   await page.goto(origin);
   await page.getByRole('link', { name: '行情' }).click();

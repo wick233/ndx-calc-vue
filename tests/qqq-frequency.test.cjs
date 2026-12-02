@@ -1,0 +1,42 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const prices = [
+  ['2024-02-29', 90], ['2024-03-01', 100], ['2024-03-04', 200], ['2024-03-05', 100],
+  ['2024-03-28', 100], ['2024-04-01', 200], ['2024-04-02', 100], ['2024-04-08', 100],
+  ['2024-04-30', 200], ['2024-05-01', 300],
+];
+
+test('daily, weekly and monthly schedules share the same budget and value at the same close', async () => {
+  const { compareQqqFrequencies } = await import('../src/core/qqq-frequency.js');
+  const result = compareQqqFrequencies(prices, { start: '2024-03', end: '2024-04', budget: 120 });
+  assert.equal(result.endDate, '2024-04-30');
+  assert.equal(result.contributed, 240);
+  assert.deepEqual(result.strategies.map(x => x.count), [8, 6, 2]);
+  const monthly = result.strategies[2];
+  assert.ok(Math.abs(monthly.shares - 1.8) < 1e-10);
+  assert.ok(Math.abs(monthly.averageCost - 240 / 1.8) < 1e-10);
+  assert.ok(Math.abs(monthly.value - 360) < 1e-10);
+  assert.ok(Math.abs(monthly.gain - 120) < 1e-10);
+});
+
+test('a week spanning two months buys only once, and both months spend the full budget', async () => {
+  const { compareQqqFrequencies } = await import('../src/core/qqq-frequency.js');
+  const bars = [['2024-06-28', 100], ['2024-07-29', 100], ['2024-07-31', 100],
+    ['2024-08-01', 1], ['2024-08-05', 200], ['2024-08-30', 200], ['2024-09-03', 200]];
+  const weekly = compareQqqFrequencies(bars, { start: '2024-07', end: '2024-08', budget: 120 }).strategies[1];
+  assert.equal(weekly.count, 3);
+  assert.ok(Math.abs(weekly.shares - 1.8) < 1e-10);
+});
+
+test('rejects unverified edge months, an empty month, and invalid budgets', async () => {
+  const { compareQqqFrequencies, qqqCloseHistory } = await import('../src/core/qqq-frequency.js');
+  const options = { start: '2024-03', end: '2024-04', budget: 120 };
+  for (const override of [{ start: '2024-02' }, { end: '2024-05' }, { budget: 0 }, { start: '2024-13' }]) {
+    assert.throws(() => compareQqqFrequencies(prices, { ...options, ...override }), RangeError);
+  }
+  assert.throws(() => compareQqqFrequencies(prices.filter(([date]) => !date.startsWith('2024-04')), options), RangeError);
+  const payload = { ticker: 'QQQ', interval: '1d', bars: prices.map(([date, close]) => [date, close, close, close, close, 1]) };
+  assert.deepEqual(qqqCloseHistory(payload).prices, prices);
+  assert.throws(() => qqqCloseHistory({ ...payload, bars: [...payload.bars, payload.bars.at(-1)] }));
+});

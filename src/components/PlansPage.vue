@@ -290,7 +290,7 @@ onMounted(() => {
                 <p v-else-if="selectedFund" class="sub">{{ selectedFund.purchase }}</p>
                 <FundDisclosure v-if="selectedFund" :key="selectedFund.code" :fund="selectedFund" />
               </div>
-              <label>标的代码 <input ref="symbolField" v-model="form.symbol" type="text" required autocapitalize="characters" spellcheck="false" placeholder="如 QQQ 或 008163"></label>
+              <label>标的代码 <input ref="symbolField" v-model="form.symbol" type="text" required autocapitalize="characters" spellcheck="false" placeholder="如 QQQ 或 021000"></label>
               <label>每次金额 <input v-model="form.amount" type="text" required inputmode="decimal" placeholder="100.00"></label>
               <div class="plans-field">
                 <label for="plan-currency">币种</label>

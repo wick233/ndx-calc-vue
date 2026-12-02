@@ -112,12 +112,13 @@ test('fund presets show channel-specific limits, fees, and index rules in plans 
   const amount = page.getByLabel('每次金额');
   await amount.fill('100');
   const disclosure = '基金限额、费率与持仓';
-  for (const symbol of ['513650', '021000', '016452', '008163']) {
+  const symbols = ['021000', '016452', '513650'];
+  assert.deepEqual(await preset.locator('option').evaluateAll(options => options.map(option => option.value)), ['', ...symbols]);
+  for (const symbol of [...symbols].reverse()) {
     await preset.selectOption(symbol);
     assert.equal(await code.inputValue(), symbol);
     assert.equal(await page.getByLabel('币种').inputValue(), 'CNY');
     await page.locator('.fund-presets > p').filter({ hasText: symbol === '513650' ? /券商账户/ : /免申购费/ }).waitFor();
-    if (symbol === '008163') continue;
     const details = page.getByRole('region', { name: '新建计划' }).locator('details');
     await details.getByText(disclosure, { exact: true }).click();
     const rate = symbol === '513650' ? '0.60%' : '0.50%';
@@ -140,24 +141,14 @@ test('fund presets show channel-specific limits, fees, and index rules in plans 
   }
   assert.equal(requests.length, 1);
   assert.equal(await amount.inputValue(), '100');
-  const form = page.getByRole('region', { name: '新建计划' });
-  await form.getByText(disclosure, { exact: true }).click();
-  await form.getByText(/500 万元限额仅适用于非个人投资者/).waitFor();
-  await form.getByText(/正常情况下 T\+1 日内确认/).waitFor();
-  await form.getByText(/股息率和波动率/).waitFor();
-  await form.getByText('515450 · 南方标普中国A股大盘红利低波50ETF', { exact: true }).waitFor();
-  await form.getByText('91.44%', { exact: true }).waitFor();
-  await form.getByText('格力电器', { exact: true }).waitFor();
-  assert.equal(await form.getByRole('link', { name: '目标 ETF 季报' }).count(), 1);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   await page.getByRole('button', { name: '创建计划' }).click();
-  const card = page.getByRole('article', { name: '008163' });
-  await card.getByText('南方标普红利低波50ETF联接A', { exact: true }).waitFor();
+  const card = page.getByRole('article', { name: '021000' });
+  await card.getByText('南方纳斯达克100指数发起（QDII）I', { exact: true }).waitFor();
   await card.getByText(disclosure, { exact: true }).click();
   await card.getByRole('link', { name: '限额公告' }).waitFor();
   await card.getByText('0.50%', { exact: true }).waitFor();
   await card.getByText('2026-09-30', { exact: true }).waitFor();
-  assert.equal(requests[1].body.symbol, '008163');
+  assert.equal(requests[1].body.symbol, '021000');
   assert.equal(requests[1].body.currency, 'CNY');
   assert.equal(await preset.inputValue(), '');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);

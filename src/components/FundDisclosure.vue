@@ -42,7 +42,6 @@ defineProps({ fund: { type: Object, required: true } });
             </tr>
           </tbody>
         </table>
-        <a v-if="group.report" :href="group.report" target="_blank" rel="noopener noreferrer">目标 ETF 季报</a>
       </div>
     </div>
   </details>

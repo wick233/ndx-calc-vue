@@ -34,45 +34,6 @@ const nasdaqPortfolio = {
 
 export const fundPresets = [
   {
-    code: '008163', name: '南方标普红利低波50ETF联接A', listed: false,
-    fees: { management: '0.50%', custody: '0.10%', sales: '0.00%' },
-    purchase: appPurchase,
-    standardPurchase: '标准申购费：不足 100 万元 1.20%，100 万至不足 300 万元 0.80%，300 万至不足 500 万元 0.40%，500 万元及以上每笔 1,000 元。',
-    redemption: shortHoldRedemption,
-    limit: {
-      text: '500 万元限额仅适用于非个人投资者，按单日每个基金账户合计申购、定投和转换转入金额。个人投资者请查看南方基金 App 的当日额度。',
-      date: '2026-12-02',
-      notice: southernPdf('2026/12/01/050909991615'),
-    },
-    trading: `${netValueRule} 正常情况下 T+1 日内确认，到账时间以销售渠道为准。`,
-    tracking: {
-      description: '基金主要通过 515450 跟踪标普中国 A 股大盘红利低波 50 指数。指数按股息率和波动率等公开规则筛选成份股，目标 ETF 随指数调整。',
-      methodology: 'https://www.spglobal.com/spdji/zh/documents/methodologies/methodology-sp-low-volatility-high-dividend-indices-chinese.pdf',
-    },
-    feeNote: '投资于目标 ETF 的部分免收本联接基金的管理费和托管费。',
-    feeSource: southernPdf('2026/11/26/845991546970'),
-    extraSources: [directOffer, southernLimits, ['招募说明书', southernPdf('2026/11/27/673199484780')]],
-    portfolio: {
-      date: '2026-09-30',
-      report: southernPdf('2026/10/26/167086166334'),
-      groups: [
-        {
-          title: '联接基金直接持仓（占联接基金净资产）',
-          rows: [['515450 · 南方标普中国A股大盘红利低波50ETF', 91.44]],
-        },
-        {
-          title: '目标 ETF 前十大股票（占目标 ETF 净资产）',
-          rows: [
-            ['格力电器', 3.66], ['雅戈尔', 3.09], ['五粮液', 3.04], ['双汇发展', 3.02],
-            ['伊利股份', 2.88], ['中国建筑', 2.74], ['宝钢股份', 2.72], ['中国移动', 2.68],
-            ['中国电信', 2.66], ['美的集团', 2.62],
-          ],
-          report: southernPdf('2026/10/26/167237484562'),
-        },
-      ],
-    },
-  },
-  {
     code: '021000', name: '南方纳斯达克100指数发起（QDII）I', listed: false,
     fees: { management: '0.50%', custody: '0.15%', sales: '0.10%' },
     purchase: 'I 类份额免申购费。',

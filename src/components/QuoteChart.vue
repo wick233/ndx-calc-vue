@@ -15,6 +15,7 @@ const colors = ['#5d83ef', '#d47a36', '#22a184', '#a16bdf', '#c35383'];
 const width = ref(320);
 const frame = ref(null);
 const activeIndex = ref(null);
+const pointerY = ref(null);
 const height = computed(() => width.value < 480 ? 245 : 320);
 const dates = computed(() => [...new Set(props.series.flatMap(line => line.points.map(point => point.time)))].sort((a, b) => a - b));
 const plot = computed(() => {
@@ -57,17 +58,45 @@ const snapshot = computed(() => {
 const fullDate = time => new Date(time).toISOString().slice(0, props.monthly ? 7 : 10);
 const shortDate = time => props.monthly || plot.value.long ? fullDate(time).slice(0, 7) : fullDate(time).slice(5);
 const valueText = value => `${value.toFixed(props.valueDigits)}${props.percent ? '%' : ` ${props.currency}`}`;
+const activeLabels = computed(() => {
+  if (!snapshot.value) return null;
+  const { x, y, left } = plot.value;
+  const { time, points } = snapshot.value;
+  const guideY = pointerY.value ?? y(points[0].value);
+  const point = points.reduce((best, item) =>
+    Math.abs(y(item.value) - guideY) < Math.abs(y(best.value) - guideY) ? item : best);
+  const date = fullDate(time);
+  const value = `${point.value.toFixed(props.valueDigits)}${props.percent ? '%' : ''}`;
+  const dateWidth = date.length * 8 + 12;
+  const valueWidth = value.length * 8 + 12;
+  return {
+    date, value, dateWidth, valueWidth,
+    dateX: Math.max(0, Math.min(x(time) - dateWidth / 2, width.value - dateWidth)),
+    valueX: Math.max(0, left - valueWidth),
+    y: y(point.value),
+  };
+});
 
 function track(event) {
-  const localX = event.clientX - event.currentTarget.getBoundingClientRect().left;
+  const bounds = event.currentTarget.getBoundingClientRect();
+  const localX = (event.clientX - bounds.left) * width.value / bounds.width;
+  pointerY.value = (event.clientY - bounds.top) * height.value / bounds.height;
   activeIndex.value = dates.value.reduce((best, time, index, list) =>
     Math.abs(plot.value.x(time) - localX) < Math.abs(plot.value.x(list[best]) - localX) ? index : best, 0);
 }
 function onPointerLeave(event) {
-  if (event.pointerType !== 'touch') activeIndex.value = null;
+  if (event.pointerType !== 'touch') clearSelection();
+}
+function clearSelection() {
+  activeIndex.value = null;
+  pointerY.value = null;
+}
+function selectByKey(index) {
+  pointerY.value = null;
+  activeIndex.value = Math.min(dates.value.length - 1, Math.max(0, index));
 }
 function move(step) {
-  activeIndex.value = Math.min(dates.value.length - 1, Math.max(0, (activeIndex.value ?? 0) + step));
+  selectByKey((activeIndex.value ?? 0) + step);
 }
 let observer;
 onMounted(() => {
@@ -76,7 +105,7 @@ onMounted(() => {
   observer.observe(frame.value);
 });
 onBeforeUnmount(() => observer?.disconnect());
-watch(() => props.series, () => { activeIndex.value = null; });
+watch(() => props.series, clearSelection);
 </script>
 
 <template>
@@ -87,9 +116,9 @@ watch(() => props.series, () => { activeIndex.value = null; });
     </div>
     <svg :viewBox="`0 0 ${width} ${height}`" role="img" :aria-label="label" tabindex="0"
       @pointermove="track" @pointerdown="track" @pointerleave="onPointerLeave"
-      @focus="activeIndex ??= 0" @blur="activeIndex = null"
+      @focus="activeIndex ??= 0" @blur="clearSelection"
       @keydown.left.prevent="move(-1)" @keydown.right.prevent="move(1)"
-      @keydown.home.prevent="activeIndex = 0" @keydown.end.prevent="activeIndex = dates.length - 1">
+      @keydown.home.prevent="selectByKey(0)" @keydown.end.prevent="selectByKey(dates.length - 1)">
       <text :x="plot.left" y="14">{{ percent ? '区间涨跌幅 (%)' : `${axisTitle} (${currency})` }}</text>
       <g v-for="value in plot.ticks" :key="value">
         <line :x1="plot.left" :x2="plot.right" :y1="plot.y(value)" :y2="plot.y(value)" :class="{ axis: percent && value === 0 }" />
@@ -106,9 +135,18 @@ watch(() => props.series, () => { activeIndex.value = null; });
           <circle v-for="point in line.points" :key="point.time" class="chart-point" :cx="plot.x(point.time)" :cy="plot.y(point.value)" r="3" :fill="colors[i]" />
         </template>
       </g>
-      <g v-if="snapshot" pointer-events="none">
+      <g v-if="snapshot && activeLabels" pointer-events="none" aria-hidden="true">
         <line class="crosshair" :x1="plot.x(snapshot.time)" :x2="plot.x(snapshot.time)" y1="24" :y2="plot.base" />
+        <line class="crosshair" :x1="plot.left" :x2="plot.right" :y1="activeLabels.y" :y2="activeLabels.y" />
         <circle v-for="point in snapshot.points" :key="point.name" :cx="plot.x(point.time)" :cy="plot.y(point.value)" r="4" :fill="point.color" />
+        <g class="chart-x-active chart-axis-badge" :transform="`translate(${activeLabels.dateX} ${plot.base + 6})`">
+          <rect :width="activeLabels.dateWidth" height="21" rx="4" />
+          <text :x="activeLabels.dateWidth / 2" y="14" text-anchor="middle">{{ activeLabels.date }}</text>
+        </g>
+        <g class="chart-y-active chart-axis-badge" :transform="`translate(${activeLabels.valueX} ${activeLabels.y - 10})`">
+          <rect :width="activeLabels.valueWidth" height="20" rx="4" />
+          <text :x="activeLabels.valueWidth / 2" y="14" text-anchor="middle">{{ activeLabels.value }}</text>
+        </g>
       </g>
     </svg>
     <figcaption v-if="percent" class="chart-legend">
@@ -126,6 +164,8 @@ text { fill: var(--text-secondary); font: 11px var(--font-mono); }
 line { stroke: var(--border); }
 .axis, .crosshair { stroke: var(--text-secondary); fill: none; }
 .crosshair { stroke-dasharray: 4 3; }
+.chart-axis-badge rect { fill: var(--text-primary); }
+.chart-axis-badge text { fill: var(--surface-1); font-weight: 600; }
 polyline { fill: none; stroke-width: 2; stroke-linejoin: round; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .chart-legend i { display: inline-block; width: .65em; height: .65em; margin-inline-end: .4em; border-radius: 50%; }

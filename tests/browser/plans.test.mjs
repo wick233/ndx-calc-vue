@@ -119,6 +119,10 @@ test('market charts show responsive date axes and accurate monthly and quarterly
   await page.getByText('2026-03-31 · 021000 1.9022 CNY', { exact: true }).waitFor();
   await quarterly.locator('.chart-point').last().hover();
   await page.getByText('2026-09-30 · 021000 2.3427 CNY', { exact: true }).waitFor();
+  await quarterly.locator('.chart-x-active').getByText('2026-09-30', { exact: true }).waitFor();
+  await quarterly.locator('.chart-y-active').getByText('2.3427', { exact: true }).waitFor();
+  await page.getByRole('searchbox').hover();
+  await quarterly.locator('.chart-x-active, .chart-y-active').first().waitFor({ state: 'hidden' });
 }));
 
 test('public market covers exchange symbols and links to off-exchange NAV', () => withPage(async ({ page, origin, requests }) => {
@@ -181,6 +185,8 @@ test('Top100 route loads independently and keeps its API under a dedicated prefi
   await chart.focus();
   await chart.press('ArrowRight');
   await page.getByText('2026-11-05 · AAPL 201.00 USD').waitFor();
+  await chart.locator('.chart-x-active').getByText('2026-11-05', { exact: true }).waitFor();
+  await chart.locator('.chart-y-active').getByText('201.00', { exact: true }).waitFor();
   const mobileTicks = await chart.locator('.chart-x-tick').count();
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForFunction(count => document.querySelectorAll('.chart-x-tick').length > count, mobileTicks);

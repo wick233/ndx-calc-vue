@@ -1,9 +1,12 @@
 <script setup>
-import { nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
+import FundDisclosure from './FundDisclosure.vue';
+import { fundPresets } from '../data/fund-disclosures.js';
 
 const endpoint = '/api/plans';
 const loginPath = `${endpoint}/login`;
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+const fundsByCode = new Map(fundPresets.map(fund => [fund.code, fund]));
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -24,6 +27,7 @@ const deleting = ref(null);
 const listHeading = ref(null);
 const newPlan = () => ({ symbol: '', amount: '', currency: 'USD', frequency: 'monthly', day: 1, time: '09:00' });
 const form = ref(newPlan());
+const selectedFund = computed(() => fundsByCode.get(form.value.symbol.trim()));
 
 class RequestError extends Error {}
 
@@ -100,7 +104,7 @@ function cancelEdit() {
 }
 
 function validationError(plan, rawAmount) {
-  if (!/^[A-Z0-9.-]{1,15}$/.test(plan.symbol)) return '请输入 1–15 位美股代码，仅支持英文字母、数字、点和连字符。';
+  if (!/^[A-Z0-9.-]{1,15}$/.test(plan.symbol)) return '请输入 1–15 位标的代码，仅支持英文字母、数字、点和连字符。';
   if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(rawAmount) || !(plan.amount > 0 && plan.amount <= 1e8)) {
     return '请输入大于 0 且不超过 100,000,000 的金额，最多两位小数。';
   }
@@ -137,6 +141,12 @@ async function savePlan(payload, existing) {
   if (plan?.id == null || (existing && plan.id !== existing.id)) throw new Error();
   plans.value = existing ? plans.value.map(row => row.id === plan.id ? plan : row) : [...plans.value, plan];
   return plan;
+}
+
+function chooseFund(event) {
+  const fund = fundsByCode.get(event.target.value);
+  form.value.symbol = fund?.code ?? '';
+  if (fund) form.value.currency = 'CNY';
 }
 
 function submitPlan() {
@@ -241,7 +251,9 @@ onMounted(() => {
             <span class="plans-badge">{{ plan.active ? '已启用' : '已暂停' }}</span>
           </div>
           <p>{{ amountFormat.format(plan.amount) }} {{ plan.currency }} · {{ plan.frequency === 'weekly' ? `每周${weekdays[plan.day - 1]}` : `每月 ${plan.day} 日` }} {{ plan.time }}</p>
+          <p v-if="fundsByCode.has(plan.symbol)">{{ fundsByCode.get(plan.symbol).name }}</p>
           <p>下次提醒：<span>{{ nextReminder(plan.nextAt) }}</span></p>
+          <FundDisclosure v-if="fundsByCode.has(plan.symbol)" :key="plan.symbol" :fund="fundsByCode.get(plan.symbol)" />
           <div class="plans-row">
             <button type="button" class="btn" :disabled="pending" @click="editPlan(plan)">编辑</button>
             <button type="button" class="btn" :disabled="pending" @click="togglePlan(plan)">{{ plan.active ? '暂停' : '恢复' }}</button>
@@ -268,7 +280,17 @@ onMounted(() => {
         <form novalidate @submit.prevent="submitPlan">
           <fieldset :disabled="pending" aria-labelledby="plans-form-title">
             <div class="plans-fields">
-              <label>美股代码 <input ref="symbolField" v-model="form.symbol" type="text" required autocapitalize="characters" spellcheck="false" placeholder="QQQ"></label>
+              <div class="plans-field fund-presets">
+                <label for="plan-fund">常用基金</label>
+                <select id="plan-fund" :value="selectedFund?.code ?? ''" @change="chooseFund">
+                  <option value="">手动输入</option>
+                  <option v-for="fund in fundPresets" :key="fund.code" :value="fund.code">{{ fund.code }} · {{ fund.name }}</option>
+                </select>
+                <p v-if="selectedFund?.listed" class="sub">场内 ETF，通过券商账户交易，佣金以券商为准。</p>
+                <p v-else-if="selectedFund" class="sub">{{ selectedFund.purchase }}</p>
+                <FundDisclosure v-if="selectedFund" :key="selectedFund.code" :fund="selectedFund" />
+              </div>
+              <label>标的代码 <input ref="symbolField" v-model="form.symbol" type="text" required autocapitalize="characters" spellcheck="false" placeholder="如 QQQ 或 008163"></label>
               <label>每次金额 <input v-model="form.amount" type="text" required inputmode="decimal" placeholder="100.00"></label>
               <div class="plans-field">
                 <label for="plan-currency">币种</label>
@@ -338,6 +360,8 @@ onMounted(() => {
 .plans-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .plans-badge { color: var(--text-secondary); font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
 .plans-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.fund-presets { grid-column: 1 / -1; }
+.fund-presets p { margin: 0; }
 .plans-field { display: grid; gap: 4px; min-width: 0; }
 .plans-fields label { display: grid; gap: 4px; min-width: 0; font-size: 13px; }
 .plans-fields :is(input, select) {

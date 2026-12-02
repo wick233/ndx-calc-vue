@@ -60,7 +60,7 @@ test('creates, edits, pauses, and resumes a plan using the API contract', () => 
     return route.fulfill({ json: { plan } });
   });
   await page.goto(`${origin}/plans`);
-  const symbol = page.getByLabel('美股代码');
+  const symbol = page.getByLabel('标的代码');
   const amount = page.getByLabel('每次金额');
   const currency = page.getByLabel('币种');
   const frequency = page.getByLabel('频率');
@@ -97,6 +97,69 @@ test('creates, edits, pauses, and resumes a plan using the API contract', () => 
   await card.getByRole('button', { name: '恢复' }).click();
   await card.getByText('已启用', { exact: true }).waitFor();
   assert.deepEqual(requests[4], { method: 'PUT', path: '/api/plans/p1', body: updated });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+}));
+
+test('fund presets show channel-specific limits, fees, and index rules in plans and on mobile', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  mockApi(route => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ json: { plans: [], barkConfigured: false } });
+    return route.fulfill({ json: { plan: { id: 'p1', ...request.postDataJSON(), active: true, nextAt: null } } });
+  });
+  await page.goto(`${origin}/plans`);
+  const preset = page.getByLabel('常用基金');
+  const code = page.getByLabel('标的代码');
+  const amount = page.getByLabel('每次金额');
+  await amount.fill('100');
+  const disclosure = '基金限额、费率与持仓';
+  for (const symbol of ['513650', '021000', '016452', '008163']) {
+    await preset.selectOption(symbol);
+    assert.equal(await code.inputValue(), symbol);
+    assert.equal(await page.getByLabel('币种').inputValue(), 'CNY');
+    await page.locator('.fund-presets > p').filter({ hasText: symbol === '513650' ? /券商账户/ : /免申购费/ }).waitFor();
+    if (symbol === '008163') continue;
+    const details = page.getByRole('region', { name: '新建计划' }).locator('details');
+    await details.getByText(disclosure, { exact: true }).click();
+    const rate = symbol === '513650' ? '0.60%' : '0.50%';
+    await details.getByText(rate, { exact: true }).waitFor();
+    await details.getByText(symbol === '513650' ? '8.25%' : '7.60%', { exact: true }).waitFor();
+    if (symbol === '513650') {
+      await details.getByText(/买入以 100 份为一手/).waitFor();
+      await details.getByText(/支持 T\+0/).waitFor();
+      await details.getByText(/佣金及最低收费以券商/).waitFor();
+      await details.getByRole('link', { name: '场内溢价风险公告' }).waitFor();
+    } else {
+      const limit = symbol === '021000' ? '200' : '10';
+      await details.getByText(new RegExp(`单日每个基金账户累计 ${limit} 元`)).waitFor();
+      await details.getByText(/申购、定投和转换转入合并计算/).waitFor();
+      if (symbol === '021000') await details.getByText(/直销优惠为 0.01%/).waitFor();
+      if (symbol === '016452') await details.getByText(/标准申购费.*1.20%/).waitFor();
+    }
+    await details.getByRole('link', { name: '指数编制方法' }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  }
+  assert.equal(requests.length, 1);
+  assert.equal(await amount.inputValue(), '100');
+  const form = page.getByRole('region', { name: '新建计划' });
+  await form.getByText(disclosure, { exact: true }).click();
+  await form.getByText(/500 万元限额仅适用于非个人投资者/).waitFor();
+  await form.getByText(/正常情况下 T\+1 日内确认/).waitFor();
+  await form.getByText(/股息率和波动率/).waitFor();
+  await form.getByText('515450 · 南方标普中国A股大盘红利低波50ETF', { exact: true }).waitFor();
+  await form.getByText('91.44%', { exact: true }).waitFor();
+  await form.getByText('格力电器', { exact: true }).waitFor();
+  assert.equal(await form.getByRole('link', { name: '目标 ETF 季报' }).count(), 1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  await page.getByRole('button', { name: '创建计划' }).click();
+  const card = page.getByRole('article', { name: '008163' });
+  await card.getByText('南方标普红利低波50ETF联接A', { exact: true }).waitFor();
+  await card.getByText(disclosure, { exact: true }).click();
+  await card.getByRole('link', { name: '限额公告' }).waitFor();
+  await card.getByText('0.50%', { exact: true }).waitFor();
+  await card.getByText('2026-09-30', { exact: true }).waitFor();
+  assert.equal(requests[1].body.symbol, '008163');
+  assert.equal(requests[1].body.currency, 'CNY');
+  assert.equal(await preset.inputValue(), '');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 }));
 
@@ -157,7 +220,7 @@ test('handles missing configuration, denied access, and safe login links', () =>
   mockApi(route => route.fulfill({ status, json: { error: 'fixture error', loginUrl } }));
   await page.goto(`${origin}/plans`);
   await alert.filter({ hasText: '尚未配置' }).waitFor();
-  assert.equal(await page.getByLabel('美股代码').count(), 0);
+  assert.equal(await page.getByLabel('标的代码').count(), 0);
   const retry = page.getByRole('button', { name: '重新加载' });
   status = 403;
   loginUrl = 'https://private.example/plans';
@@ -196,6 +259,6 @@ test('starts login via top-level navigation, shows denial, and clears private UI
   await page.reload();
   await page.getByRole('button', { name: '退出登录' }).click();
   await login.waitFor();
-  assert.equal(await page.getByLabel('美股代码').count(), 0);
+  assert.equal(await page.getByLabel('标的代码').count(), 0);
   assert.deepEqual(requests.slice(-2), [{ method: 'POST', path: '/api/plans/logout', body: null }, { method: 'GET', path: '/api/plans', body: null }]);
 }));

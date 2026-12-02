@@ -20,7 +20,7 @@ async function withPage(run) {
       const url = new URL(req.url());
       if (url.origin !== origin) return route.abort();
       if (!url.pathname.startsWith('/api/')) return route.continue();
-      requests.push({ method: req.method(), path: url.pathname, body: req.postDataJSON() });
+      requests.push({ method: req.method(), path: `${url.pathname}${url.search}`, body: req.postDataJSON() });
       return api(route);
     });
     await run({ page, origin, requests, mockApi: handler => { api = handler; } });
@@ -86,6 +86,55 @@ test('finds public instrument charts and carries a selection through login', () 
   await page.reload();
   await page.locator('#plan-fund').waitFor();
   assert.equal(await page.locator('#plan-fund').inputValue(), '');
+}));
+
+test('public market covers exchange symbols and links to off-exchange NAV', () => withPage(async ({ page, origin, requests }) => {
+  await page.goto(`${origin}/market`);
+  const region = page.getByRole('region', { name: '场内公开行情' });
+  assert.equal(await region.locator('iframe').count(), 0);
+  const search = page.getByRole('searchbox', { name: '搜索标的' });
+  await search.fill('110022');
+  const hint = page.locator('#market-search-hint');
+  assert.equal(await search.getAttribute('aria-describedby'), 'market-search-hint');
+  assert.equal(await hint.isVisible(), true);
+  assert.match(await hint.innerText(), /NASDAQ:AAPL/);
+  assert.match(await hint.innerText(), /六位代码.*110022/);
+  assert.equal(await page.getByRole('link', { name: '查看 110022 净值' }).getAttribute('href'), 'https://fund.eastmoney.com/110022.html');
+  await search.fill('NASDAQ:AAPL');
+  await region.getByRole('button', { name: '加载公开行情' }).click();
+  const chart = region.getByTitle('TradingView 场内公开行情');
+  const url = new URL(await chart.getAttribute('src'));
+  assert.equal(url.origin, 'https://www.tradingview-widget.com');
+  const settings = JSON.parse(decodeURIComponent(url.hash.slice(1)));
+  assert.equal(settings.symbol, 'NASDAQ:AAPL');
+  assert.equal(settings.allow_symbol_change, true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  assert.deepEqual(requests, []);
+}));
+
+test('Top100 route loads independently and keeps its API under a dedicated prefix', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const symbols = [
+    { rank: 1, symbol: 'AAPL', name: 'Apple', market_cap_b: 3350, sector: '科技' },
+    { rank: 2, symbol: 'MSFT', name: 'Microsoft', market_cap_b: 3120, sector: '科技' },
+  ];
+  mockApi(route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/top100/indices') return route.fulfill({ json: [{ id: 'top100', name: '市值 Top100' }, { id: 'sp500', name: '标普500' }, { id: 'ndx100', name: '纳指100' }] });
+    if (url.pathname === '/api/top100/stocks') return route.fulfill({ json: symbols });
+    if (url.pathname === '/api/top100/rank') return route.fulfill({ json: symbols.map(row => ({ ...row, chg_pct: 2.1, price: 200 })) });
+    if (url.pathname === '/api/top100/stock/AAPL') return route.fulfill({ json: { bars: [['2026-12-01', 200, 201], ['2026-12-02', 201, 205]] } });
+    if (url.pathname === '/api/top100/fundamentals/AAPL') return route.fulfill({ json: { ticker: 'AAPL', name: 'Apple Inc.', sector: '科技', business_summary: '苹果公司简介' } });
+    return route.fulfill({ status: 404, json: { detail: 'unexpected route' } });
+  });
+  await page.goto(`${origin}/top100`);
+  await page.getByRole('heading', { name: '美国市场 · 精选公司' }).waitFor();
+  await page.getByRole('heading', { name: 'Apple Inc.' }).waitFor();
+  await page.getByText('苹果公司简介').waitFor();
+  assert.deepEqual(requests.map(request => request.path), [
+    '/api/top100/indices', '/api/top100/stocks?index=top100', '/api/top100/rank?index=top100&range=1mo', '/api/top100/stock/AAPL?range=1mo&interval=1d', '/api/top100/fundamentals/AAPL',
+  ]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  assert.equal(await page.locator('#n_mon, #btgrid').count(), 0);
 }));
 
 test('creates, edits, pauses, and resumes a plan using the API contract', () => withPage(async ({ page, origin, requests, mockApi }) => {

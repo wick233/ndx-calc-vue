@@ -27,6 +27,18 @@ const latest = computed(() => points.value.at(-1));
 const qqqSource = window.QQQ_DATA?.source;
 const widgetUrl = 'https://www.tradingview.com/widgetembed/?symbol=SSE%3A513650&interval=D&locale=zh_CN';
 const quoteUrl = 'https://www.tradingview.com/symbols/SSE-513650/';
+const searchTerm = computed(() => query.value.normalize('NFKC').trim().toUpperCase());
+const lookupFundCode = computed(() => /^\d{6}$/.test(searchTerm.value) ? searchTerm.value : '');
+const requestedSymbol = computed(() => /^[A-Z][A-Z0-9_]{1,15}:[A-Z0-9][A-Z0-9._-]{0,23}$/.test(searchTerm.value) ? searchTerm.value : '');
+const publicChartSymbol = ref('');
+const publicChartUrl = computed(() => {
+  const settings = { symbol: publicChartSymbol.value, interval: 'D', locale: 'zh_CN', theme: 'light', style: '1', allow_symbol_change: true };
+  return `https://www.tradingview-widget.com/embed-widget/advanced-chart/#${encodeURIComponent(JSON.stringify(settings))}`;
+});
+
+function loadPublicChart() {
+  publicChartSymbol.value = requestedSymbol.value || 'NASDAQ:QQQ';
+}
 
 function select(code) {
   if (code !== activeCode.value) showListedChart.value = false;
@@ -52,12 +64,30 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
     </header>
     <section class="market-panel" aria-label="查找标的">
       <label for="market-search">搜索标的</label>
-      <input id="market-search" :value="query" type="search" placeholder="输入代码或名称，如 QQQ、标普 500" @input="search">
+      <input id="market-search" :value="query" type="search" placeholder="如 QQQ、110022、NASDAQ:AAPL" aria-describedby="market-search-hint" @input="search">
+      <ul id="market-search-hint" class="market-note market-search-hint">
+        <li>常用标的可输入代码或名称，如 QQQ、标普 500。</li>
+        <li>场内行情可输入「交易所:代码」，如 NASDAQ:AAPL、SSE:513650，再点下方的行情按钮。也可在图表左上角按名称或代码搜索。</li>
+        <li>场外基金可输入六位代码，如 110022，再点「查看净值」。按名称查找可进入天天基金搜索页。</li>
+      </ul>
       <div class="market-row" aria-label="匹配的标的">
         <button v-for="item in matches" :key="item.code" class="btn" type="button"
           :aria-pressed="active?.code === item.code" @click="select(item.code)">{{ item.code }} · {{ item.name }}</button>
       </div>
-      <p v-if="!active" role="status">没有匹配的标的。当前支持 QQQ、021000、016452 和 513650。</p>
+      <p v-if="!active" role="status">没有匹配的标的资料。可继续查询场内公开行情或场外基金净值。</p>
+      <div class="market-row market-lookup">
+        <a v-if="lookupFundCode" :href="`https://fund.eastmoney.com/${lookupFundCode}.html`" target="_blank" rel="noopener noreferrer">查看 {{ lookupFundCode }} 净值</a>
+        <a href="https://fund.eastmoney.com/data/fundsearch.html" target="_blank" rel="noopener noreferrer">按名称或代码查询场外基金 ↗</a>
+      </div>
+    </section>
+    <section class="market-panel" aria-labelledby="public-chart-title">
+      <h2 id="public-chart-title">场内公开行情</h2>
+      <p class="market-note">支持股票、ETF 和指数。行情及时性由 TradingView 和交易所决定。</p>
+      <div class="market-row">
+        <button v-if="!publicChartSymbol || (requestedSymbol && requestedSymbol !== publicChartSymbol)" class="btn" type="button" @click="loadPublicChart">{{ publicChartSymbol ? `查看 ${requestedSymbol}` : '加载公开行情' }}</button>
+        <a href="https://www.tradingview.com/chart/" target="_blank" rel="noopener noreferrer">在 TradingView 查行情 ↗</a>
+      </div>
+      <iframe v-if="publicChartSymbol" :key="publicChartSymbol" :src="publicChartUrl" title="TradingView 场内公开行情" referrerpolicy="no-referrer" allowfullscreen></iframe>
     </section>
     <section v-if="active" :key="active.code" class="market-panel" aria-labelledby="instrument-name">
       <div class="market-heading">
@@ -120,11 +150,13 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
 .market-row, .market-controls, .market-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .market-heading, .market-controls { justify-content: space-between; }
 .market-heading { margin-bottom: 16px; }
-.market-heading h2 { font-size: 18px; margin: 0 0 4px; }
+.market-panel h2 { font-size: 18px; margin: 0 0 4px; }
+.market-lookup { margin-top: 8px; }
 .market-panel { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); padding: clamp(12px, 3vw, 22px); margin-bottom: 14px; }
 .market-panel label { display: block; margin-bottom: 6px; }
 .market-panel input { width: 100%; box-sizing: border-box; font: inherit; color: var(--text-primary); background: var(--field); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
 .market-note, .market-range { color: var(--text-secondary); font-size: 13px; margin: 5px 0; }
+.market-search-hint { margin: 0 0 12px; padding-inline-start: 1.4em; line-height: 1.55; }
 .market-value { margin: 14px 0 2px; }
 .market-value strong { font: 600 24px var(--font-mono); }
 .market-panel figure { margin: 0; }
@@ -133,5 +165,5 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
 .market-panel .btn[aria-pressed="true"] { background: var(--field); }
 .market-reports { margin: 12px 0; }
 .market-reports summary { cursor: pointer; }
-.market-panel iframe { width: 100%; height: 420px; border: 1px solid var(--border); border-radius: 8px; margin-top: 10px; }
+.market-panel iframe { box-sizing: border-box; width: 100%; height: clamp(420px, 65vh, 640px); border: 1px solid var(--border); border-radius: 8px; margin-top: 10px; }
 </style>

@@ -6,3 +6,4 @@ dist/
 .dev.vars*
 .env*
 wrangler.plans.local.jsonc
+wrangler.top100.local.jsonc

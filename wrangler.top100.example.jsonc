@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "ndx-calc-top100",
+  "compatibility_date": "2026-12-02",
+  "pages_build_output_dir": "./dist",
+  "d1_databases": [
+    {
+      "binding": "TOP100_DB",
+      "database_name": "ndx-calc-top100-cache",
+      "database_id": "REPLACE_WITH_NEW_D1_DATABASE_ID",
+      "migrations_dir": "migrations/top100"
+    }
+  ]
+}

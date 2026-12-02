@@ -83,7 +83,31 @@ npm run preview
 
 提醒采用北京时间，默认每月，可改每周；一个月没有指定日期时取该月末，遇休市再顺延。提醒时间不等同于美国开盘时间。通知只提醒手动买入，不连接券商。定时重试可能在推送已被接收但服务器没收到确认时重复发送；支持通知 ID 的 Bark 版本可以合并同一次提醒。不要把 Bark Key 放进 Vue 环境变量、Git 或聊天。
 
-## 行情更新
+## 公开行情
+
+访问 `/market` 可以搜索和查看公开行情：
+
+- 已收录的标的可直接输入代码或名称，例如 `QQQ`、`标普 500`、`021000`、`016452` 和 `513650`。
+- 场内股票、ETF 和指数可输入带交易所的代码，例如 `NASDAQ:AAPL` 或 `SSE:513650`，然后点击「加载公开行情」。图表内也支持按名称或代码继续搜索和切换标的。
+- 场外基金可输入六位基金代码，例如 `110022`，通过「查看净值」打开天天基金详情；按名称查找使用天天基金搜索页。
+- QQQ 使用项目维护的月度快照；南方场外基金展示官方季报披露的季末单位净值；场内成交价使用 TradingView 公开图表。三者的频率、价格口径和数据来源不同，不能混作同一种实时净值。
+- 行情页的搜索结果不是全量基金目录。未收录的场内标的可通过 TradingView 图表搜索，场外基金可通过天天基金入口查询。公开行情的及时性、覆盖范围和可用性以数据提供方为准。
+
+参考项目 `real-time-fund` 使用东方财富接口直接拉取基金目录、净值和估值。本项目不把该项目代码或东方财富数据复制进前端，而是使用公开链接和 TradingView 嵌入，避免把第三方接口密钥、跨域 JSONP 或未经授权的数据快照部署到站点。
+
+## Top100 公司行情
+
+访问 `/top100` 查看 Top100、标普 500、纳指 100 公司列表、个股历史走势、涨跌榜、多股对比和公司简介。Top100 API 使用独立 `/api/top100/*` 前缀，和 `/api/plans/*` 分离。顶部可在计算器、行情搜索和定投提醒间切换。
+
+此模块整合自同一维护者的 [Top100-cloudflare](https://github.com/wick233/Top100-cloudflare)（集成时本地检查的提交 `903d226e73f79bc2c6de3c5805ee85269cf51ef1`）；具体功能和上游数据依赖以该仓库说明为准。
+
+Top100 的 D1 仅保存短期行情缓存，不存储定投数据；它必须和 `PLANS_DB` 使用不同的 Cloudflare D1 数据库。首次接入时，在 Cloudflare 创建 `ndx-calc-top100-cache`，将 `wrangler.top100.example.jsonc` 复制为被 Git 忽略的 `wrangler.top100.local.jsonc`，填入新数据库 ID，并将 `migrations/top100/0001_cache.sql` 单独应用到该数据库：
+
+```sh
+npx wrangler d1 execute ndx-calc-top100-cache --remote --file migrations/top100/0001_cache.sql --config wrangler.top100.local.jsonc
+```
+
+在 Pages 项目 Production bindings 中把该数据库绑定为 `TOP100_DB`，重新部署后检查 `/api/top100/indices` 和 `/api/top100/stocks?index=top100`。不绑定 D1 时，内置 Top100 名单仍可返回，但股票历史和公司资料接口需要检查运行日志及上游 Yahoo 可用性。不要把定投数据库绑定到 `TOP100_DB`。
 
 `update_ndx.sh` 及 `.github/workflows/update-data.yml` 仍负责更新快照，输出路径改为 `public/`。启用该工作流后，API 密钥只配置到新 GitHub 仓库的 Actions Secrets，不写到前端或 Pages 环境。更新提交推到 Pages 跟踪的分支后，由 Git 集成重新构建发布。更多旧版更新背景见 `README.legacy.md`，其中的文件路径和部署步骤不适用于 Vue 版。
 

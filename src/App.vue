@@ -1,0 +1,38 @@
+<script setup>
+import { onMounted } from 'vue';
+import { mountCalculator } from './calculator.js';
+import StickyNavigation from './components/StickyNavigation.vue';
+import SiteHeader from './components/SiteHeader.vue';
+import CalculatorInputs from './components/CalculatorInputs.vue';
+import ProjectionSummary from './components/ProjectionSummary.vue';
+import ProjectionChart from './components/ProjectionChart.vue';
+import RiskScenarios from './components/RiskScenarios.vue';
+import BacktestPanel from './components/BacktestPanel.vue';
+import AllocationPanel from './components/AllocationPanel.vue';
+import InvestmentGuide from './components/InvestmentGuide.vue';
+import ResetDialog from './components/ResetDialog.vue';
+
+let calculator;
+onMounted(() => { calculator = mountCalculator(); });
+</script>
+
+<template>
+  <StickyNavigation />
+  <div class="wrap">
+    <SiteHeader />
+    <main>
+      <CalculatorInputs />
+      <ProjectionSummary />
+      <ProjectionChart @show-chart="calculator?.redrawProjection()" />
+      <RiskScenarios />
+      <BacktestPanel />
+      <AllocationPanel />
+      <InvestmentGuide />
+    </main>
+    <footer>
+      按月复利，定投于每月末投入；费率以「年化收益率 − 年费率」的方式近似扣除。<br>
+      结果为数学推算，不构成投资建议——历史收益率不保证未来重现。
+    </footer>
+  </div>
+  <ResetDialog />
+</template>

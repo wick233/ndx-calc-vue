@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>纳指定投收益计算器</title>
+<script>
+  /* 上次手动选过的深/浅色(见下面「视图切换 & 主题」):赶在首屏绘制之前套上,免得先闪一下系统配色 */
+  (function () {
+    try {
+      var t = localStorage.getItem("qd_theme");
+      if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* 存储不可用就跟随系统 */ }
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- 字体不挡首屏:先按 media=print 下载(不阻塞渲染),到了再切回 all。
+     谷歌字体连不上时页面照常显示,只是用系统字体(下面的 font-family 都带了兜底) -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'">
+</head>
+<body>
+  <div id="app"></div>
+  <!-- 独立行情文件先加载；纳指和标普缺失时仍可使用内置快照。 -->
+  <script src="%BASE_URL%ndx-data.js"></script>
+  <script src="%BASE_URL%spx-data.js"></script>
+  <script src="%BASE_URL%qqq-data.js"></script>
+  <script src="%BASE_URL%fx-data.js"></script>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

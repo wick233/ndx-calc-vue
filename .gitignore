@@ -1,0 +1,4 @@
+ndx.conf
+node_modules/
+dist/
+*.tmp

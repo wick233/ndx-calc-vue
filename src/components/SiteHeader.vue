@@ -1,0 +1,16 @@
+<template>
+  <header>
+    <h1 id="pagetitle">纳指定投收益计算器</h1>
+    <div class="head-tools">
+      <!-- 整页指数切换：标题、参考文案、回撤数字、历史回测一起换（逻辑见 syncIdx） -->
+      <div class="seg" id="idxseg" role="group" aria-label="切换标的">
+        <button class="btn" type="button" data-idx="ndx" aria-pressed="true">纳指100</button>
+        <button class="btn" type="button" data-idx="spx" aria-pressed="false">标普500</button>
+        <button class="btn" type="button" data-idx="qqq" aria-pressed="false">QQQ</button>
+        <button class="btn" type="button" data-idx="mix" aria-pressed="false">组合</button>
+      </div>
+      <button class="btn" id="theme" type="button">切换深色</button>
+    </div>
+  </header>
+  <p class="sub">按月复利计算。设定本金、每月定投、预期年化与费率，看十年后的构成。</p>
+</template>

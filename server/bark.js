@@ -8,7 +8,8 @@ export async function sendBark(env, message, fetcher = fetch) {
     const url = new URL(env.BARK_PUSH_URL || 'https://api.day.app/push');
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/push')) throw new Error();
     const response = await fetcher(url, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      // workerd supports manual redirects; the status check below rejects them.
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...message, group: '定投提醒', device_key: env.BARK_DEVICE_KEY.trim() }),
     });

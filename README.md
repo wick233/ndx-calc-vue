@@ -41,18 +41,55 @@ npm run preview
 | 构建输出目录 | `dist` |
 | 构建环境变量 | `NODE_VERSION=24` |
 
-先用 `pages.dev` 地址确认回测、图表与分享链接都可用。控制台拖放 `dist/` 仅部署静态计算器；要启用定投接口，使用 Git 集成构建根目录的 `functions/`，不要把源代码或配置作为静态文件上传。
+从 Workers & Pages 的创建页选择 **Looking to deploy Pages? → Get started**，再连接 Git 仓库并选择生产分支 `main`。Pages 只需填写上表的构建设置。如果界面要求填写 Deploy command，返回 Pages 创建入口。
+
+先用 `pages.dev` 地址确认回测、图表与分享链接都可用。如果使用自定义域名，在该 Pages 项目的 **Custom domains** 中添加并确认状态为 **Active**。控制台拖放 `dist/` 仅部署静态计算器；要启用定投接口，使用 Git 集成构建根目录的 `functions/`，不要把源代码或配置作为静态文件上传。
 
 ## 开通「我的定投」
 
-1. 在 GitHub 的 [OAuth Apps](https://github.com/settings/developers) 页面新建 OAuth App。Homepage URL 填 `https://ndx-calc-vue.pages.dev`，Authorization callback URL 填 `https://ndx-calc-vue.pages.dev/api/plans/callback`。可用自己的 HTTPS 域名替代，但须同时替换这两个地址和下面的 `PLANS_ORIGIN`。无需开启 Device Flow，也不用申请个人访问令牌。
-2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID，在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`。
-3. 在新 Pages 项目的生产设置中将该 D1 绑定为 `PLANS_DB`，添加变量 `PLANS_ORIGIN`（如 `https://ndx-calc-vue.pages.dev`）、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`（允许的 GitHub 数字账号 ID，`wick233` 为 `137083610`）。把 OAuth App 生成的 `GITHUB_CLIENT_SECRET` 添加为加密变量，不要写入 Git 或 Vue 环境变量。另加密配置 `BARK_DEVICE_KEY`（只填设备 Key）；自建 Bark 可另设 `BARK_PUSH_URL` 为 HTTPS 的 `/push` 接口。然后重新部署 Pages，建议设置 Functions 为 fail closed。已建 D1 也需执行上一步迁移以添加会话表，现有定投计划不变。
-4. 用 `npx wrangler deploy --config wrangler.plans.local.jsonc` 部署独立的定时 Worker。执行 `npx wrangler secret put BARK_DEVICE_KEY --config wrangler.plans.local.jsonc` 在 Worker 里配置同一设备 Key；自建 Bark 时还需在 Worker 中设置同样的 `BARK_PUSH_URL`。无需给 Worker 分配公开路由。
-5. 从正式站打开「我的定投」，点「用 GitHub 登录」，确认只有指定账号能访问计划，其他账号和预览域名均无法读取数据。退出会撤销当前会话；未主动退出的会话七天后失效。登录后先发送 Bark 测试通知，再用一个近日到期的计划验证定时推送，并确认计算器始终公开。
+使用 GitHub OAuth 登录即可跳过 Cloudflare Zero Trust 的开通流程。
+
+1. 在 GitHub 的 [OAuth Apps](https://github.com/settings/developers) 页面新建 OAuth App。以 `https://q.131133.xyz` 为例，Homepage URL 填该地址，Authorization callback URL 填 `https://q.131133.xyz/api/plans/callback`。也可以使用项目的 `pages.dev` 域名，确保这两个地址和 `PLANS_ORIGIN` 使用同一个正式域名。GitHub OAuth App 无需开启 Device Flow，也不用申请个人访问令牌。
+2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`，Location 可选 **Automatic**。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID。该本地文件已被 Git 忽略。在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`，确认 `0001_plans.sql` 和 `0002_plans_sessions.sql` 都已应用。已有数据库也需应用尚未执行的迁移。
+3. 在 Pages 项目 **Settings → Production → Bindings** 添加 D1 database，绑定名为 `PLANS_DB`，数据库选 `ndx-calc-plans`。在同一个 **Production** 环境的 **Variables and Secrets** 添加 `PLANS_ORIGIN`（例如 `https://q.131133.xyz`，不带 `/plans`）、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`（如 `wick233` 的 `137083610`，只填数字），以及类型为 **Secret** 的 `GITHUB_CLIENT_SECRET`。保存后在 **Deployments** 对最新的 **Production / main** 部署选择 **Retry deployment**，等新部署成功。建议将 Functions 配置为 fail closed。
+4. 用未登录窗口打开正式域名的 `/api/plans`，预期返回 HTTP `401` 和「请先登录」。再访问 `/plans`，点击「用 GitHub 登录」，确认指定账号可以访问计划，其他账号和预览域名无法读取数据。退出会撤销当前会话，未主动退出的会话七天后失效。
+
+### 部署排错
+
+| 现象 | 检查及处理 |
+| --- | --- |
+| `Could not read file` / `ENOENT` | 在仓库根目录检查配置文件名。`--config` 必须指向实际存在的文件，示例命令使用 `wrangler.plans.local.jsonc`。 |
+| `Timed out waiting for authorization code` | SSH 环境用 `npx wrangler login --device` 避开本地回调。在浏览器完成授权后运行 `npx wrangler whoami`，确认 Cloudflare 账号，再重跑迁移。 |
+| `Another variable with this name already exists in this worker.` | 检查 Production 的 Bindings 和 Variables and Secrets。若已有 `PLANS_DB` 且类型是 D1、数据库正确，保留即可。若同名项是文本变量，移除误建的变量，再添加 D1 绑定。 |
+| `/plans` 或 `/api/plans` 返回计算器首页 | 检查使用的域名是否绑定到 Vue 版 Pages 项目，并确认该部署包含 `functions/`。先用项目的 `pages.dev` 地址请求 `/api/plans` 对照。新版接口返回 JSON。 |
+| `/api/plans` 返回 `503`「定投服务尚未配置」 | 检查生产环境的 D1 绑定和四项 GitHub 登录变量。设置已保存也要触发新的 **Production** 部署。先看到 `401`，再刷新 `/plans` 检查登录按钮。 |
+| `/api/plans` 返回 `403`「请使用定投服务的正式域名」 | 从 `PLANS_ORIGIN` 对应的域名访问。切换正式域名时同步更新 OAuth App 的 Homepage URL、回调地址和 `PLANS_ORIGIN`，然后重新部署。 |
+
+### 配置 Bark 通知
+
+同一组配置要填到 Pages 项目和独立的定时 Worker 中。官方 Bark 默认使用 `https://api.day.app/push`。
+
+| 配置项 | 类型 | 值 |
+| --- | --- | --- |
+| `BARK_DEVICE_KEY` | Secret | Bark App 当前服务器对应的设备 Key，只填 Key 本身。 |
+| `BARK_PUSH_URL` | 普通变量 | 自建 Bark 填 Cloudflare 可直接访问的 HTTPS `/push` 接口，例如 `https://bark.example.com/push`。地址不带设备 Key 或查询参数，接口不应重定向。官方服务可留空。 |
+
+1. **测试通知**。在 Pages 项目 **Settings → Production → Variables and Secrets** 保存配置并重新部署。登录 `/plans` 后点「发送 Bark 测试通知」，检查手机是否收到。
+2. **到点提醒**。在仓库根目录执行 `npx wrangler deploy --config wrangler.plans.local.jsonc` 部署 `ndx-calc-reminders`。在 Worker 的 **Settings → Variables and Secrets** 填同样的配置。也可以用 `npx wrangler secret put BARK_DEVICE_KEY --config wrangler.plans.local.jsonc` 交互式录入 Key。Worker 无需公开路由，并通过配置文件绑定同一个 D1。用一个近日到期的计划单独验证定时推送。
 
 提醒采用北京时间，默认每月，可改每周；一个月没有指定日期时取该月末，遇休市再顺延。提醒时间不等同于美国开盘时间。通知只提醒手动买入，不连接券商。定时重试可能在推送已被接收但服务器没收到确认时重复发送；支持通知 ID 的 Bark 版本可以合并同一次提醒。不要把 Bark Key 放进 Vue 环境变量、Git 或聊天。
 
 ## 行情更新
 
 `update_ndx.sh` 及 `.github/workflows/update-data.yml` 仍负责更新快照，输出路径改为 `public/`。启用该工作流后，API 密钥只配置到新 GitHub 仓库的 Actions Secrets，不写到前端或 Pages 环境。更新提交推到 Pages 跟踪的分支后，由 Git 集成重新构建发布。更多旧版更新背景见 `README.legacy.md`，其中的文件路径和部署步骤不适用于 Vue 版。
+
+工作流每天北京时间 07:00 定时触发，也可在 GitHub Actions 中选择 **Run workflow** 手动验证。
+
+| Actions Secret | 数据服务 |
+| --- | --- |
+| `NDX_FRED_KEY` | FRED |
+| `NDX_12D9_KEY` | Twelve Data |
+| `NDX_AV_KEY` | Alpha Vantage |
+| `NDX_TI_KEY` | Tiingo |
+
+已保存的 Actions Secret 无法查看原值。没有备份时，可到对应服务申请新 Key 并填入新仓库，避免撤销旧站仍在使用的 Key。如果日志出现 HTTP `400` 或 `429`，结合对应数据源和备用源日志判断。工作流成功可能只更新了一部分数据。逐项看纳指、标普、QQQ 和汇率的更新日志与快照截止月份，再核对数据提交是否已由 Pages 部署。

@@ -63,9 +63,10 @@ test('Bark payload keeps key out of URL; response must confirm acceptance', asyn
   const msg = { title: '测试', body: '提醒' };
   await sendBark(env, msg, async (url, options) => {
     assert.equal(String(url), 'https://api.day.app/push');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.equal(JSON.parse(options.body).device_key, env.BARK_DEVICE_KEY);
     return Response.json({ code: 200 });
   });
   await assert.rejects(sendBark(env, msg, async () => Response.json({ code: 400 })), /Bark/);
+  await assert.rejects(sendBark(env, msg, async () => Response.redirect('https://other.example/push', 307)), /Bark/);
 });

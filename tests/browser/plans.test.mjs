@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { preview } from 'vite';
+
+async function withPage(run) {
+  const server = await preview({ preview: { host: '127.0.0.1', port: 0, open: false } });
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, timezoneId: 'America/Los_Angeles' });
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const requests = [];
+    let api = route => route.fulfill({ status: 200, json: { plans: [], barkConfigured: false } });
+    await page.route('**/*', async route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      if (!url.pathname.startsWith('/api/')) return route.continue();
+      requests.push({ method: req.method(), path: url.pathname, body: req.postDataJSON() });
+      return api(route);
+    });
+    await run({ page, origin, requests, mockApi: handler => { api = handler; } });
+    assert.deepEqual(errors, []);
+  } finally {
+    try { await browser?.close(); } finally {
+      await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
+    }
+  }
+}
+
+test('the public calculator never fetches plans; its link opens only the reminders view', () => withPage(async ({ page, origin, requests }) => {
+  await page.goto(origin);
+  await page.waitForFunction(() => document.getElementById('btgrid')?.children.length > 0);
+  assert.deepEqual(requests, []);
+  await page.getByRole('link', { name: '定投提醒', exact: true }).click();
+  await page.getByRole('heading', { name: '定投提醒', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, '/plans');
+  await page.getByText('暂无定投计划。').waitFor();
+  assert.equal(await page.locator('#n_mon, #btgrid').count(), 0);
+  assert.deepEqual(requests, [{ method: 'GET', path: '/api/plans', body: null }]);
+  assert.equal(await page.getByRole('button', { name: '发送 Bark 测试通知' }).isDisabled(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  await page.getByRole('link', { name: '返回计算器' }).click();
+  await page.waitForFunction(() => document.getElementById('btgrid')?.children.length > 0);
+  assert.equal(requests.length, 1);
+}));
+
+test('creates, edits, pauses, and resumes a plan using the API contract', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const nextAt = Date.parse('2027-01-31T01:30:00Z');
+  mockApi(route => {
+    const req = route.request();
+    if (req.method() === 'GET') return route.fulfill({ json: { plans: [], barkConfigured: true } });
+    const body = req.postDataJSON();
+    const active = body.active ?? true;
+    const plan = { id: 'p1', ...body, active, nextAt: active ? nextAt : null };
+    return route.fulfill({ json: { plan } });
+  });
+  await page.goto(`${origin}/plans`);
+  const symbol = page.getByLabel('美股代码');
+  const amount = page.getByLabel('每次金额');
+  const currency = page.getByLabel('币种');
+  const frequency = page.getByLabel('频率');
+  const time = page.getByLabel('提醒时间');
+  await symbol.fill('brk.b');
+  await amount.fill('125.255');
+  await page.getByRole('button', { name: '创建计划' }).click();
+  await page.getByRole('alert').filter({ hasText: '最多两位小数' }).waitFor();
+  assert.equal(requests.length, 1);
+  await amount.fill('125.25');
+  await page.getByLabel('每月日期').selectOption('31');
+  await page.getByText('当月没有所选日期时，将在月末提醒。').waitFor();
+  await time.fill('09:30');
+  await page.getByRole('button', { name: '创建计划' }).click();
+  const card = page.getByRole('article', { name: 'BRK.B' });
+  await card.waitFor();
+  assert.match(await card.innerText(), /2027\/01\/31 09:30/);
+  const created = { symbol: 'BRK.B', amount: 125.25, currency: 'USD', frequency: 'monthly', day: 31, time: '09:30' };
+  assert.deepEqual(requests[1], { method: 'POST', path: '/api/plans', body: created });
+  await card.getByRole('button', { name: '编辑' }).click();
+  assert.equal(await symbol.inputValue(), 'BRK.B');
+  assert.equal(await amount.inputValue(), '125.25');
+  await currency.selectOption('CNY');
+  await frequency.selectOption('weekly');
+  await page.getByLabel('每周星期').selectOption('7');
+  await page.getByRole('button', { name: '保存修改' }).click();
+  await card.getByText(/每周日/).waitFor();
+  const updated = { ...created, currency: 'CNY', frequency: 'weekly', day: 7, active: true };
+  assert.deepEqual(requests[2], { method: 'PUT', path: '/api/plans/p1', body: updated });
+  await card.getByRole('button', { name: '暂停' }).click();
+  await card.getByText('已暂停', { exact: true }).waitFor();
+  assert.equal(await card.getByText('暂无安排').count(), 1);
+  assert.deepEqual(requests[3], { method: 'PUT', path: '/api/plans/p1', body: { ...updated, active: false } });
+  await card.getByRole('button', { name: '恢复' }).click();
+  await card.getByText('已启用', { exact: true }).waitFor();
+  assert.deepEqual(requests[4], { method: 'PUT', path: '/api/plans/p1', body: updated });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+}));
+
+test('sends a Bark test without credentials and handles a failed delivery', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  let success = false;
+  mockApi(route => route.request().method() === 'GET'
+    ? route.fulfill({ json: { plans: [], barkConfigured: true } })
+    : route.fulfill(success ? { json: { ok: true } } : { status: 502, json: { error: 'private-provider-detail' } }));
+  await page.goto(`${origin}/plans`);
+  const button = page.getByRole('button', { name: '发送 Bark 测试通知' });
+  await button.click();
+  await page.getByRole('alert').filter({ hasText: '无法发送 Bark 测试通知' }).waitFor();
+  assert.equal(await page.getByText('private-provider-detail').count(), 0);
+  success = true;
+  await button.click();
+  await page.getByRole('status').filter({ hasText: 'Bark 测试通知已发送。' }).waitFor();
+  assert.deepEqual(requests.slice(1), Array(2).fill({ method: 'POST', path: '/api/plans/test', body: null }));
+}));
+
+test('handles missing configuration, denied access, and safe login links', () => withPage(async ({ page, origin, mockApi }) => {
+  const login = page.getByRole('link', { name: '前往登录' });
+  const alert = page.getByRole('alert');
+  let status = 503;
+  let loginUrl;
+  mockApi(route => route.fulfill({ status, json: { error: 'fixture error', loginUrl } }));
+  await page.goto(`${origin}/plans`);
+  await alert.filter({ hasText: '尚未配置' }).waitFor();
+  assert.equal(await page.getByLabel('美股代码').count(), 0);
+  const retry = page.getByRole('button', { name: '重新加载' });
+  status = 403;
+  loginUrl = 'https://private.example/plans';
+  await retry.click();
+  await alert.filter({ hasText: '无权访问' }).waitFor();
+  assert.equal(await login.count(), 0);
+  status = 401;
+  loginUrl = 'http://private.example/plans';
+  await retry.click();
+  await alert.filter({ hasText: '请登录' }).waitFor();
+  assert.equal(await login.count(), 0);
+  loginUrl = 'https://private.example/plans';
+  await retry.click();
+  await login.waitFor();
+  assert.equal(await login.getAttribute('href'), loginUrl);
+  assert.equal(await page.getByRole('button', { name: '发送 Bark 测试通知' }).count(), 0);
+}));

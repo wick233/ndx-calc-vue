@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "ndx-calc-reminders",
+  "main": "server/worker.js",
+  "compatibility_date": "2026-12-02",
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["* * * * *"] },
+  "d1_databases": [
+    { "binding": "PLANS_DB", "database_name": "ndx-calc-plans", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+  ]
+}

@@ -2,3 +2,7 @@ ndx.conf
 node_modules/
 dist/
 *.tmp
+.wrangler/
+.dev.vars*
+.env*
+wrangler.plans.local.jsonc

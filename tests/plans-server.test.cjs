@@ -1,0 +1,71 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+
+function db() {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0001_plans.sql'), 'utf8'));
+  return { prepare(sql) { return { bind(...args) {
+    const stmt = sqlite.prepare(sql);
+    return { first: async () => stmt.get(...args), all: async () => ({results: stmt.all(...args)}), run: async () => ({meta: { changes: stmt.run(...args).changes }}) };
+  } }; } };
+}
+const now = Date.parse('2026-12-02T00:00:00Z');
+const env = { PLANS_ORIGIN: 'https://plans.example.com', ACCESS_TEAM_DOMAIN: 'team.cloudflareaccess.com', ACCESS_AUD: 'aud', ACCESS_EMAIL: 'me@example.com', BARK_DEVICE_KEY: 'fixture-only', };
+const plan = { symbol: 'QQQ', amount: 100, currency: 'USD', day: 3, time: '09:00', frequency: 'monthly' };
+function request(path, method = 'GET', body, origin = env.PLANS_ORIGIN) {
+  return new Request(`${env.PLANS_ORIGIN}${path}`, { method, headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+test('API verifies auth and origin, validates inputs, persists and pauses plans', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const config = { ...env, PLANS_DB: db() };
+  const deps = { authenticate: async () => true, now: () => now };
+  assert.equal((await handlePlans(request('/api/plans'), config)).status, 401);
+  assert.equal((await handlePlans(request('/api/plans', 'POST', plan, 'https://other.example'), config, deps)).status, 403);
+  assert.equal((await handlePlans(request('/api/plans', 'POST', { ...plan, amount: -1 }), config, deps)).status, 400);
+  const made = await handlePlans(request('/api/plans', 'POST', plan), config, deps);
+  assert.equal(made.status, 201);
+  const { plan: madePlan } = await made.json();
+  assert.equal(madePlan.nextAt, Date.parse('2026-12-03T01:00:00Z'));
+  const list = await handlePlans(request('/api/plans'), config, deps);
+  assert.equal(list.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await list.json()).plans, [madePlan]);
+  const paused = await handlePlans(request(`/api/plans/${madePlan.id}`, 'PUT', { ...plan, active: false }), config, deps);
+  assert.equal((await paused.json()).plan.nextAt, null);
+});
+
+test('Cron claims atomically, retries rejected pushes, and advances only on success', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const { sendDuePlans } = await import('../server/plans-cron.js');
+  const cfg = { ...env, PLANS_DB: db() };
+  const deps = { authenticate: async () => true, now: () => now };
+  const { plan: p } = await (await handlePlans(request('/api/plans', 'POST', plan), cfg, deps)).json();
+  let attempts = 0;
+  const fail = async () => { attempts++; throw Error('private'); };
+  await sendDuePlans(cfg, p.nextAt, fail);
+  await sendDuePlans(cfg, p.nextAt + 60_000, fail);
+  assert.equal(attempts, 1);
+  const sent = [];
+  const deliver = async (_env, payload) => { sent.push(payload); };
+  const t = p.nextAt + 20 * 60_000;
+  await Promise.all([sendDuePlans(cfg, t, deliver), sendDuePlans(cfg, t, deliver)]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].id, `${p.id}-${p.nextAt}`);
+  const { plans } = await (await handlePlans(request('/api/plans'), cfg, deps)).json();
+  assert.ok(plans[0].nextAt > t);
+});
+
+test('Bark payload keeps key out of URL; response must confirm acceptance', async () => {
+  const { sendBark } = await import('../server/bark.js');
+  const msg = { title: '测试', body: '提醒' };
+  await sendBark(env, msg, async (url, options) => {
+    assert.equal(String(url), 'https://api.day.app/push');
+    assert.equal(options.redirect, 'error');
+    assert.equal(JSON.parse(options.body).device_key, env.BARK_DEVICE_KEY);
+    return Response.json({ code: 200 });
+  });
+  await assert.rejects(sendBark(env, msg, async () => Response.json({ code: 400 })), /Bark/);
+});

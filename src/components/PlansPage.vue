@@ -1,21 +1,33 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue';
 import FundDisclosure from './FundDisclosure.vue';
+import { useTheme } from '../core/theme.js';
 import { fundPresets } from '../data/fund-disclosures.js';
-import { findMarketInstrument } from '../data/market.js';
-import { consumePlanDraft, consumePlanSelection, storePlanSelection } from '../data/market-plan.js';
+import { consumePlanDraft, consumePlanSelection, parsePlanSymbol, storePlanSelection } from '../data/market-plan.js';
 
+const { toggleLabel, toggleTheme } = useTheme();
 const endpoint = '/api/plans';
 const loginPath = `${endpoint}/login`;
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+const periodsPerYear = { monthly: 12, weekly: 52, daily: 252 };
 const fundsByCode = new Map(fundPresets.map(fund => [fund.code, fund]));
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 const amountFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+const priceFormat = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const sharesFormat = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+
 const plans = ref(null);
 const executions = ref([]);
+const executionSummary = ref(null);
+const hasMoreExecutions = ref(false);
+const visibleLimit = ref(20);
+const checkinFilter = ref('all');
+const quotesBySymbol = ref({});
+const fetchingPrice = ref(false);
+const exportingCsv = ref(false);
 const barkConfigured = ref(false);
 const webhookConfigured = ref(false);
 const loading = ref(true);
@@ -27,6 +39,7 @@ const loginUrl = ref('');
 const editing = ref(null);
 const checkinPlanId = ref(null);
 const checkinAmount = ref('');
+const checkinPrice = ref('');
 const checkinNote = ref('');
 const symbolField = ref(null);
 const deleteDialog = ref(null);
@@ -34,24 +47,153 @@ const deleting = ref(null);
 const listHeading = ref(null);
 const newPlan = () => ({ symbol: '', amount: '', currency: 'USD', frequency: 'monthly', day: 1, time: '09:00' });
 const form = ref(newPlan());
+const previousFrequency = ref('monthly');
+
 const selectedFund = computed(() => fundsByCode.get(form.value.symbol.trim()));
 const anyNotifyConfigured = computed(() => barkConfigured.value || webhookConfigured.value);
+const isQuoteFetchable = symbol => /^[A-Z][A-Z0-9.-]{0,11}$/.test(symbol);
+
+const previewShares = computed(() => {
+  const amt = Number(checkinAmount.value);
+  const price = Number(checkinPrice.value);
+  if (!Number.isFinite(amt) || amt <= 0 || !Number.isFinite(price) || price <= 0) return null;
+  return amt / price;
+});
+
 const executionStats = computed(() => {
   const map = new Map();
+  if (Array.isArray(executionSummary.value)) {
+    for (const row of executionSummary.value) {
+      map.set(row.planId, {
+        count: Number(row.count) || 0,
+        total: Number(row.totalAmount) || 0,
+        pricedCount: Number(row.pricedCount) || 0,
+        pricedAmount: Number(row.pricedAmount) || 0,
+        totalShares: Number(row.totalShares) || 0,
+        avgCost: Number.isFinite(row.avgCost) && row.avgCost > 0 ? row.avgCost : null,
+      });
+    }
+    return map;
+  }
   for (const row of executions.value) {
-    const prev = map.get(row.planId) || { count: 0, total: 0 };
+    const prev = map.get(row.planId) || { count: 0, total: 0, pricedCount: 0, pricedAmount: 0, totalShares: 0, avgCost: null };
+    const amt = Number(row.amount) || 0;
+    const shares = Number(row.shares) || 0;
     prev.count += 1;
-    prev.total += Number(row.amount) || 0;
+    prev.total += amt;
+    if (shares > 0) {
+      prev.pricedCount += 1;
+      prev.pricedAmount += amt;
+      prev.totalShares += shares;
+      prev.avgCost = prev.pricedAmount / prev.totalShares;
+    }
     map.set(row.planId, prev);
   }
   return map;
+});
+
+const portfolioOverview = computed(() => {
+  if (!plans.value?.length) return null;
+  let activeCount = 0;
+  let pausedCount = 0;
+  const monthlyByCurrency = { CNY: 0, USD: 0 };
+  const investedByCurrency = { CNY: 0, USD: 0 };
+  let totalCheckins = 0;
+
+  for (const plan of plans.value) {
+    if (plan.active) {
+      activeCount += 1;
+      const mult = (periodsPerYear[plan.frequency] || 12) / 12;
+      if (plan.currency in monthlyByCurrency) monthlyByCurrency[plan.currency] += (Number(plan.amount) || 0) * mult;
+    } else {
+      pausedCount += 1;
+    }
+    const stat = executionStats.value.get(plan.id);
+    if (stat) {
+      totalCheckins += stat.count;
+      if (plan.currency in investedByCurrency) investedByCurrency[plan.currency] += stat.total;
+    }
+  }
+  return { activeCount, pausedCount, monthlyByCurrency, investedByCurrency, totalCheckins };
+});
+
+const filteredExecutions = computed(() => {
+  if (checkinFilter.value === 'all') return executions.value;
+  return executions.value.filter(row => row.planId === checkinFilter.value);
+});
+
+const displayedExecutions = computed(() => filteredExecutions.value.slice(0, visibleLimit.value));
+
+const checkinFilterOptions = computed(() => {
+  const seen = new Map();
+  for (const plan of plans.value || []) {
+    const stat = executionStats.value.get(plan.id);
+    if (stat?.count) seen.set(plan.id, `${plan.symbol} (${stat.count})`);
+  }
+  for (const row of executions.value) {
+    if (!seen.has(row.planId)) seen.set(row.planId, row.symbol);
+  }
+  return [...seen.entries()];
 });
 
 class RequestError extends Error {}
 
 function resetForm() {
   form.value = newPlan();
+  previousFrequency.value = form.value.frequency;
   editing.value = null;
+}
+
+function frequencyLabel(plan) {
+  if (plan.frequency === 'daily') return '每个交易日';
+  if (plan.frequency === 'weekly') return `每周${weekdays[plan.day - 1]}`;
+  return `每月 ${plan.day} 日`;
+}
+
+function planValuation(plan) {
+  const stat = executionStats.value.get(plan.id);
+  const quote = quotesBySymbol.value[plan.symbol];
+  if (!stat || !(stat.totalShares > 0) || !quote || !(quote.price > 0)) return null;
+  const value = stat.totalShares * quote.price;
+  const pnl = value - stat.pricedAmount;
+  const pct = stat.pricedAmount > 0 ? (pnl / stat.pricedAmount) * 100 : 0;
+  return { price: quote.price, date: quote.date, value, pnl, pct };
+}
+
+async function fetchLatestClose(symbol) {
+  if (!isQuoteFetchable(symbol)) return null;
+  try {
+    const response = await fetch(`/api/top100/stock/${encodeURIComponent(symbol)}?range=1wk&interval=1d`, {
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const bars = Array.isArray(data?.bars) ? data.bars : [];
+    for (let i = bars.length - 1; i >= 0; i--) {
+      const [date, , close] = bars[i] || [];
+      if (Number.isFinite(close) && close > 0) {
+        const quote = { price: close, date: date || '' };
+        quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
+        return quote;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function refreshQuotesForPricedHoldings() {
+  if (!plans.value?.length) return;
+  const symbols = [...new Set(
+    plans.value
+      .filter(plan => {
+        const stat = executionStats.value.get(plan.id);
+        return stat && stat.totalShares > 0 && isQuoteFetchable(plan.symbol) && !quotesBySymbol.value[plan.symbol];
+      })
+      .map(plan => plan.symbol),
+  )];
+  await Promise.all(symbols.map(symbol => fetchLatestClose(symbol)));
 }
 
 async function request(path, options) {
@@ -79,27 +221,36 @@ async function loadPlans(feedback = '') {
     if (!Array.isArray(data?.plans) || typeof data.barkConfigured !== 'boolean') throw new Error();
     plans.value = data.plans;
     executions.value = Array.isArray(data.executions) ? data.executions : [];
+    executionSummary.value = Array.isArray(data.executionSummary) ? data.executionSummary : null;
+    hasMoreExecutions.value = executions.value.length >= 100;
     barkConfigured.value = data.barkConfigured;
     webhookConfigured.value = Boolean(data.webhookConfigured);
     const pendingSymbol = consumePlanSelection();
     const draft = consumePlanDraft();
-    const selection = findMarketInstrument(new URLSearchParams(window.location.search).get('symbol') ?? pendingSymbol);
-    if (selection) {
-      form.value = { ...newPlan(), symbol: selection.code, currency: selection.currency };
+    const urlSelection = parsePlanSymbol(new URLSearchParams(window.location.search).get('symbol') ?? pendingSymbol);
+    const draftSymbol = parsePlanSymbol(draft?.symbol);
+    if (draftSymbol && (!urlSelection || draftSymbol.symbol === urlSelection.symbol)) {
+      const nextFrequency = draft.frequency === 'daily' ? 'daily' : draft.frequency === 'weekly' ? 'weekly' : 'monthly';
+      form.value = {
+        ...newPlan(),
+        symbol: draftSymbol.symbol,
+        amount: draft.amount > 0 ? String(draft.amount) : '',
+        currency: draft.currency === 'USD' ? 'USD' : draft.currency === 'CNY' ? 'CNY' : draftSymbol.currency,
+        frequency: nextFrequency,
+        day: 1,
+      };
+      previousFrequency.value = nextFrequency;
+      if (window.location.search) window.history.replaceState(null, '', '/plans');
+      await nextTick();
+      symbolField.value?.focus();
+    } else if (urlSelection) {
+      form.value = { ...newPlan(), symbol: urlSelection.symbol, currency: urlSelection.currency };
+      previousFrequency.value = form.value.frequency;
       window.history.replaceState(null, '', '/plans');
       await nextTick();
       symbolField.value?.focus();
-    } else if (draft?.symbol) {
-      form.value = {
-        ...newPlan(),
-        symbol: String(draft.symbol).toUpperCase(),
-        amount: draft.amount > 0 ? String(draft.amount) : '',
-        currency: draft.currency === 'USD' ? 'USD' : 'CNY',
-        frequency: draft.frequency === 'weekly' ? 'weekly' : 'monthly',
-      };
-      await nextTick();
-      symbolField.value?.focus();
     }
+    refreshQuotesForPricedHoldings();
   } catch (cause) {
     error.value = loginUrl.value && feedback ? feedback : cause instanceof RequestError ? cause.message : '无法读取定投计划，请稍后重试。';
   } finally {
@@ -113,6 +264,8 @@ async function logout() {
   try {
     await request(`${endpoint}/logout`, { method: 'POST' });
     plans.value = null;
+    executions.value = [];
+    executionSummary.value = null;
     resetForm();
     status.value = '';
     await loadPlans();
@@ -125,12 +278,13 @@ async function logout() {
 }
 
 function planFields({ symbol, amount, currency, frequency, day, time }) {
-  return { symbol, amount, currency, frequency, day, time };
+  return { symbol, amount, currency, frequency, day: frequency === 'daily' ? 1 : day, time };
 }
 
 async function editPlan(plan) {
   editing.value = plan;
   form.value = { ...planFields(plan), amount: String(plan.amount) };
+  previousFrequency.value = form.value.frequency;
   error.value = '';
   status.value = '';
   await nextTick();
@@ -143,12 +297,16 @@ function cancelEdit() {
 }
 
 function changeFrequency() {
+  const fromFreq = previousFrequency.value;
+  const toFreq = form.value.frequency;
+  previousFrequency.value = toFreq;
   form.value.day = 1;
-  if (editing.value) return;
+  if (editing.value || fromFreq === toFreq) return;
   const amount = Number(form.value.amount.trim());
   if (!Number.isFinite(amount) || amount <= 0) return;
-  const ratio = form.value.frequency === 'weekly' ? 12 / 52 : 52 / 12;
-  const converted = Math.round(amount * ratio * 100) / 100;
+  const fromPeriods = periodsPerYear[fromFreq] || 12;
+  const toPeriods = periodsPerYear[toFreq] || 12;
+  const converted = Math.round(amount * (fromPeriods / toPeriods) * 100) / 100;
   if (converted > 0) form.value.amount = String(converted);
 }
 
@@ -158,7 +316,7 @@ function validationError(plan, rawAmount) {
     return '请输入大于 0 且不超过 100,000,000 的金额，最多两位小数。';
   }
   if (!['USD', 'CNY'].includes(plan.currency)) return '请选择美元或人民币。';
-  const max = plan.frequency === 'weekly' ? 7 : plan.frequency === 'monthly' ? 31 : 0;
+  const max = plan.frequency === 'daily' ? 1 : plan.frequency === 'weekly' ? 7 : plan.frequency === 'monthly' ? 31 : 0;
   if (!Number.isInteger(plan.day) || plan.day < 1 || plan.day > max) return '请选择有效的提醒日期。';
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(plan.time)) return '请选择有效的提醒时间。';
   return '';
@@ -246,6 +404,10 @@ function confirmDelete() {
     if (data?.ok !== true) throw new Error();
     plans.value = plans.value.filter(row => row.id !== plan.id);
     executions.value = executions.value.filter(row => row.planId !== plan.id);
+    if (Array.isArray(executionSummary.value)) {
+      executionSummary.value = executionSummary.value.filter(row => row.planId !== plan.id);
+    }
+    if (checkinFilter.value === plan.id) checkinFilter.value = 'all';
     if (editing.value?.id === plan.id) resetForm();
     if (checkinPlanId.value === plan.id) checkinPlanId.value = null;
     await nextTick();
@@ -257,7 +419,24 @@ function confirmDelete() {
 function openCheckin(plan) {
   checkinPlanId.value = plan.id;
   checkinAmount.value = String(plan.amount);
+  checkinPrice.value = quotesBySymbol.value[plan.symbol]?.price ? String(quotesBySymbol.value[plan.symbol].price) : '';
   checkinNote.value = '';
+}
+
+async function fillLatestPrice(plan) {
+  if (fetchingPrice.value) return;
+  fetchingPrice.value = true;
+  try {
+    const quote = await fetchLatestClose(plan.symbol);
+    if (quote?.price) {
+      checkinPrice.value = String(quote.price);
+    } else {
+      feedbackArea.value = 'list';
+      error.value = `暂未获取到 ${plan.symbol} 的最新收盘价，可手动填写。`;
+    }
+  } finally {
+    fetchingPrice.value = false;
+  }
 }
 
 function submitCheckin(plan) {
@@ -267,16 +446,32 @@ function submitCheckin(plan) {
     error.value = '请输入有效的实投金额。';
     return;
   }
+  const rawPrice = String(checkinPrice.value ?? '').trim();
+  let unitPrice;
+  if (rawPrice !== '') {
+    const parsedPrice = Number(rawPrice);
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0 || parsedPrice > 1_000_000) {
+      feedbackArea.value = 'list';
+      error.value = '请输入大于 0 的有效成交单价/净值。';
+      return;
+    }
+    unitPrice = parsedPrice;
+  }
   return mutate('list', async () => {
+    const body = { amount: amt, note: checkinNote.value.trim() };
+    if (unitPrice !== undefined) body.unitPrice = unitPrice;
     const data = await request(`${endpoint}/${encodeURIComponent(plan.id)}/checkins`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ amount: amt, note: checkinNote.value.trim() }),
+      body: JSON.stringify(body),
     });
     if (!data?.execution?.id) throw new Error();
-    executions.value = [data.execution, ...executions.value].slice(0, 100);
+    executions.value = [data.execution, ...executions.value];
+    if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
     checkinPlanId.value = null;
-    return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}。`;
+    if (data.execution.shares > 0) refreshQuotesForPricedHoldings();
+    const sharesText = data.execution.shares ? `（折算 ${sharesFormat.format(data.execution.shares)} 份）` : '';
+    return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}${sharesText}。`;
   }, '无法记录打卡，请稍后重试。');
 }
 
@@ -285,8 +480,75 @@ function deleteExecution(exec) {
     const data = await request(`${endpoint}/checkins/${encodeURIComponent(exec.id)}`, { method: 'DELETE' });
     if (data?.ok !== true) throw new Error();
     executions.value = executions.value.filter(row => row.id !== exec.id);
+    if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
     return '打卡记录已删除。';
   }, '无法删除打卡记录，请稍后重试。');
+}
+
+async function showMoreExecutions() {
+  visibleLimit.value += 20;
+  if (!hasMoreExecutions.value || filteredExecutions.value.length >= visibleLimit.value) return;
+  try {
+    const data = await request(`${endpoint}/checkins?limit=100&offset=${executions.value.length}`);
+    if (Array.isArray(data?.executions) && data.executions.length) {
+      const existingIds = new Set(executions.value.map(item => item.id));
+      executions.value = [...executions.value, ...data.executions.filter(item => !existingIds.has(item.id))];
+    }
+    hasMoreExecutions.value = Boolean(data?.hasMore);
+  } catch {
+    hasMoreExecutions.value = false;
+  }
+}
+
+function csvCell(value) {
+  const text = String(value ?? '');
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+async function exportCheckinsCsv() {
+  if (exportingCsv.value) return;
+  exportingCsv.value = true;
+  feedbackArea.value = 'checkins';
+  error.value = '';
+  try {
+    let rows = filteredExecutions.value;
+    if (hasMoreExecutions.value) {
+      try {
+        const query = checkinFilter.value !== 'all' ? `&planId=${encodeURIComponent(checkinFilter.value)}` : '';
+        const data = await request(`${endpoint}/checkins?limit=1000${query}`);
+        if (Array.isArray(data?.executions)) rows = data.executions;
+      } catch {
+        // Fallback to already-loaded records.
+      }
+    }
+    const header = ['打卡时间', '标的', '实投金额', '币种', '成交单价', '折算份额', '备注'];
+    const lines = [
+      header.map(csvCell).join(','),
+      ...rows.map(row => [
+        dateFormat.format(row.executedAt),
+        row.symbol,
+        row.amount,
+        row.currency,
+        row.unitPrice ?? '',
+        row.shares ?? '',
+        row.note ?? '',
+      ].map(csvCell).join(',')),
+    ];
+    const blob = new Blob([`﻿${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `plans-checkins-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    status.value = `已导出 ${rows.length} 条打卡记录。`;
+  } catch {
+    error.value = '导出 CSV 失败，请稍后重试。';
+  } finally {
+    exportingCsv.value = false;
+  }
 }
 
 function sendTest() {
@@ -306,8 +568,8 @@ function nextReminder(nextAt) {
 onMounted(() => {
   document.title = '定投提醒';
   const params = new URLSearchParams(window.location.search);
-  const selection = findMarketInstrument(params.get('symbol'));
-  if (selection) storePlanSelection(selection.code);
+  const selection = parsePlanSymbol(params.get('symbol'));
+  if (selection) storePlanSelection(selection.symbol);
   const result = params.get('login');
   const feedback = result === 'denied' ? '这个 GitHub 账号没有权限，请切换账号后重试。' : result === 'failed' ? 'GitHub 登录未完成，请重新登录。' : '';
   if (feedback) window.history.replaceState(null, '', '/plans');
@@ -322,6 +584,9 @@ onMounted(() => {
       <div class="plans-row">
         <a href="/" class="btn">返回计算器</a>
         <a href="/market" class="btn">行情</a>
+        <a href="/top100" class="btn">Top100</a>
+        <a href="/qqq-frequency" class="btn">频率对比</a>
+        <button class="btn" type="button" @click="toggleTheme">{{ toggleLabel }}</button>
         <button v-if="plans" class="btn" type="button" :disabled="pending" @click="logout">退出登录</button>
       </div>
     </header>
@@ -333,6 +598,34 @@ onMounted(() => {
       <button class="btn" type="button" @click="loadPlans()">重新加载</button>
     </div>
     <template v-if="plans">
+      <section v-if="portfolioOverview" class="plans-panel plans-overview" aria-label="计划总览">
+        <div>
+          <small>启用计划</small>
+          <strong>{{ portfolioOverview.activeCount }} 条<span v-if="portfolioOverview.pausedCount" class="sub">（暂停 {{ portfolioOverview.pausedCount }}）</span></strong>
+        </div>
+        <div>
+          <small>等效月定投预算</small>
+          <strong>
+            <span v-if="portfolioOverview.monthlyByCurrency.CNY > 0">¥{{ amountFormat.format(portfolioOverview.monthlyByCurrency.CNY) }}</span>
+            <span v-if="portfolioOverview.monthlyByCurrency.CNY > 0 && portfolioOverview.monthlyByCurrency.USD > 0"> + </span>
+            <span v-if="portfolioOverview.monthlyByCurrency.USD > 0">${{ amountFormat.format(portfolioOverview.monthlyByCurrency.USD) }}</span>
+            <span v-if="portfolioOverview.monthlyByCurrency.CNY === 0 && portfolioOverview.monthlyByCurrency.USD === 0">0</span>
+          </strong>
+        </div>
+        <div>
+          <small>累计打卡</small>
+          <strong>{{ portfolioOverview.totalCheckins }} 次</strong>
+        </div>
+        <div v-if="portfolioOverview.investedByCurrency.CNY > 0 || portfolioOverview.investedByCurrency.USD > 0">
+          <small>累计实投总额</small>
+          <strong>
+            <span v-if="portfolioOverview.investedByCurrency.CNY > 0">¥{{ amountFormat.format(portfolioOverview.investedByCurrency.CNY) }}</span>
+            <span v-if="portfolioOverview.investedByCurrency.CNY > 0 && portfolioOverview.investedByCurrency.USD > 0"> + </span>
+            <span v-if="portfolioOverview.investedByCurrency.USD > 0">${{ amountFormat.format(portfolioOverview.investedByCurrency.USD) }}</span>
+          </strong>
+        </div>
+      </section>
+
       <section class="plans-panel" aria-labelledby="plans-list-title">
         <h2 id="plans-list-title" ref="listHeading" tabindex="-1">我的计划</h2>
         <p v-if="!plans.length">暂无定投计划。</p>
@@ -341,11 +634,23 @@ onMounted(() => {
             <h3 :id="`plan-title-${index}`">{{ plan.symbol }}</h3>
             <span class="plans-badge">{{ plan.active ? '已启用' : '已暂停' }}</span>
           </div>
-          <p>{{ amountFormat.format(plan.amount) }} {{ plan.currency }} · {{ plan.frequency === 'weekly' ? `每周${weekdays[plan.day - 1]}` : `每月 ${plan.day} 日` }} {{ plan.time }}</p>
+          <p>{{ amountFormat.format(plan.amount) }} {{ plan.currency }} · {{ frequencyLabel(plan) }} {{ plan.time }}</p>
           <p v-if="fundsByCode.has(plan.symbol)">{{ fundsByCode.get(plan.symbol).name }}</p>
           <p>下次提醒：<span>{{ nextReminder(plan.nextAt) }}</span></p>
           <p v-if="executionStats.has(plan.id)" class="sub">
             已打卡 {{ executionStats.get(plan.id).count }} 次 · 累计实投 {{ amountFormat.format(executionStats.get(plan.id).total) }} {{ plan.currency }}
+          </p>
+          <p v-if="executionStats.get(plan.id)?.totalShares > 0" class="sub plans-ledger-line">
+            持仓均价 {{ priceFormat.format(executionStats.get(plan.id).avgCost) }} {{ plan.currency }}
+            · 累计 {{ sharesFormat.format(executionStats.get(plan.id).totalShares) }} 份
+            <template v-if="planValuation(plan)">
+              · 估算市值 {{ amountFormat.format(planValuation(plan).value) }} {{ plan.currency }}
+              · 浮盈亏
+              <strong :class="planValuation(plan).pnl >= 0 ? 'pnl-up' : 'pnl-down'">
+                {{ planValuation(plan).pnl >= 0 ? '+' : '' }}{{ amountFormat.format(planValuation(plan).pnl) }}
+                ({{ planValuation(plan).pct >= 0 ? '+' : '' }}{{ planValuation(plan).pct.toFixed(2) }}%)
+              </strong>
+            </template>
           </p>
           <FundDisclosure v-if="fundsByCode.has(plan.symbol)" :key="plan.symbol" :fund="fundsByCode.get(plan.symbol)" />
           <div class="plans-row">
@@ -356,7 +661,15 @@ onMounted(() => {
           </div>
           <form v-if="checkinPlanId === plan.id" class="plans-checkin-form" @submit.prevent="submitCheckin(plan)">
             <label>实投金额 ({{ plan.currency }}) <input v-model="checkinAmount" type="number" step="0.01" min="0.01" max="1000000" required></label>
-            <label>备注（可选） <input v-model="checkinNote" type="text" maxlength="100" placeholder="如：净值 1.85 / 加仓"></label>
+            <div class="plans-field">
+              <label :for="`checkin-price-${plan.id}`">成交单价 / 净值（可选，用于计算均价与浮盈亏）</label>
+              <div class="plans-row">
+                <input :id="`checkin-price-${plan.id}`" v-model="checkinPrice" type="number" step="any" min="0.0001" max="1000000" placeholder="如：512.30 或 2.3427" style="flex:1;min-width:140px">
+                <button v-if="isQuoteFetchable(plan.symbol)" type="button" class="btn" :disabled="fetchingPrice || pending" @click="fillLatestPrice(plan)">{{ fetchingPrice ? '获取中…' : '取最新收盘价' }}</button>
+              </div>
+              <span v-if="previewShares != null" class="sub">预计折算 {{ sharesFormat.format(previewShares) }} 份</span>
+            </div>
+            <label>备注（可选） <input v-model="checkinNote" type="text" maxlength="100" placeholder="如：回撤加仓 / 常规扣款"></label>
             <div class="plans-row">
               <button type="submit" class="btn" :disabled="pending">确认打卡</button>
               <button type="button" class="btn" :disabled="pending" @click="checkinPlanId = null">取消</button>
@@ -401,7 +714,11 @@ onMounted(() => {
               </div>
               <div class="plans-field">
                 <label for="plan-frequency">频率</label>
-                <select id="plan-frequency" v-model="form.frequency" @change="changeFrequency"><option value="monthly">每月</option><option value="weekly">每周</option></select>
+                <select id="plan-frequency" v-model="form.frequency" @change="changeFrequency">
+                  <option value="monthly">每月</option>
+                  <option value="weekly">每周</option>
+                  <option value="daily">每个交易日</option>
+                </select>
               </div>
               <div v-if="form.frequency === 'weekly'" class="plans-field">
                 <label for="plan-weekday">每周星期</label>
@@ -409,7 +726,7 @@ onMounted(() => {
                   <option v-for="(name, index) in weekdays" :key="name" :value="index + 1">星期{{ name }}</option>
                 </select>
               </div>
-              <div v-else class="plans-field">
+              <div v-else-if="form.frequency === 'monthly'" class="plans-field">
                 <label for="plan-monthday">每月日期</label>
                 <select id="plan-monthday" key="monthly" v-model.number="form.day" aria-describedby="month-end-note">
                   <option v-for="day in 31" :key="day" :value="day">{{ day }} 日</option>
@@ -418,6 +735,7 @@ onMounted(() => {
               <label>提醒时间 <input v-model="form.time" type="time" required></label>
             </div>
             <p v-if="form.frequency === 'monthly'" id="month-end-note" class="sub">当月没有所选日期时，将在月末提醒。</p>
+            <p v-else-if="form.frequency === 'daily'" id="daily-note" class="sub">将在每个美股交易日按北京时间提醒，遇周末和美股休市日自动顺延。</p>
             <div class="plans-row">
               <button class="btn" type="submit">{{ editing ? '保存修改' : '创建计划' }}</button>
               <button v-if="editing" class="btn" type="button" @click="cancelEdit">取消</button>
@@ -431,15 +749,28 @@ onMounted(() => {
       </section>
 
       <section v-if="executions.length" class="plans-panel" aria-labelledby="checkins-title">
-        <h2 id="checkins-title">实盘打卡记录</h2>
-        <article v-for="exec in executions.slice(0, 20)" :key="exec.id" class="plans-row" style="justify-content: space-between;">
+        <div class="plans-checkins-head">
+          <h2 id="checkins-title">实盘打卡记录</h2>
+          <div class="plans-row">
+            <select v-if="checkinFilterOptions.length > 1" v-model="checkinFilter" aria-label="按计划筛选打卡记录" class="plans-filter-select">
+              <option value="all">全部计划</option>
+              <option v-for="[id, label] in checkinFilterOptions" :key="id" :value="id">{{ label }}</option>
+            </select>
+            <button type="button" class="btn" :disabled="exportingCsv" @click="exportCheckinsCsv">{{ exportingCsv ? '导出中…' : '导出 CSV' }}</button>
+          </div>
+        </div>
+        <article v-for="exec in displayedExecutions" :key="exec.id" class="plans-row" style="justify-content: space-between;">
           <div>
             <strong>{{ exec.symbol }}</strong> · {{ amountFormat.format(exec.amount) }} {{ exec.currency }}
+            <span v-if="exec.unitPrice" class="sub"> · 单价 {{ priceFormat.format(exec.unitPrice) }} · {{ sharesFormat.format(exec.shares) }} 份</span>
             <span class="sub"> · {{ dateFormat.format(exec.executedAt) }}</span>
             <span v-if="exec.note" class="sub"> · {{ exec.note }}</span>
           </div>
           <button type="button" class="btn" :disabled="pending" @click="deleteExecution(exec)">撤销</button>
         </article>
+        <div v-if="filteredExecutions.length > visibleLimit || hasMoreExecutions" class="plans-row" style="margin-top: 12px;">
+          <button type="button" class="btn" :disabled="pending" @click="showMoreExecutions">加载更多</button>
+        </div>
         <template v-if="feedbackArea === 'checkins'">
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="status" role="status">{{ status }}</p>
@@ -474,13 +805,36 @@ onMounted(() => {
   padding: 16px;
   margin-top: 16px;
 }
+.plans-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+.plans-overview small, .plans-overview strong { display: block; }
+.plans-overview small { color: var(--text-secondary); font-size: 12px; }
+.plans-overview strong { margin-top: 4px; font: 600 15px var(--font-mono); }
 .plans-panel article { border-top: 1px solid var(--border); padding: 14px 0; }
 .plans-panel article:last-child { padding-bottom: 0; }
 .plans-panel p { margin: 8px 0; }
 .plans-dialog { color: var(--text-primary); margin: auto; max-width: calc(100% - 32px); }
 .plans-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .plans-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plans-checkins-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.plans-checkins-head h2 { margin: 0; }
+.plans-filter-select {
+  font: inherit;
+  font-size: 13px;
+  background: var(--field);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 8px;
+  min-height: 32px;
+}
 .plans-badge { color: var(--text-secondary); font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
+.plans-ledger-line { font-variant-numeric: tabular-nums; }
+.pnl-up { color: #28754f; }
+.pnl-down { color: #b64c45; }
 .plans-checkin-form {
   margin-top: 10px;
   padding: 10px;
@@ -497,6 +851,8 @@ onMounted(() => {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 6px 8px;
+  box-sizing: border-box;
+  min-width: 0;
 }
 .plans-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
 .fund-presets { grid-column: 1 / -1; }

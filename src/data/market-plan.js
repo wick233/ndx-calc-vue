@@ -1,8 +1,22 @@
+import { findMarketInstrument } from './market.js';
+
 const storageKey = 'qd_market_plan';
 const draftKey = 'qd_calc_plan_draft';
+const validSymbol = /^[A-Z0-9.-]{1,15}$/;
+
+export function parsePlanSymbol(raw) {
+  if (typeof raw !== 'string') return null;
+  const symbol = raw.trim().toUpperCase();
+  if (!validSymbol.test(symbol)) return null;
+  const known = findMarketInstrument(symbol);
+  if (known) return { symbol: known.code, currency: known.currency };
+  return { symbol, currency: /^\d{6}$/.test(symbol) ? 'CNY' : 'USD' };
+}
 
 export function storePlanSelection(code) {
-  try { sessionStorage.setItem(storageKey, code); } catch { /* The URL still carries the selection. */ }
+  const parsed = parsePlanSymbol(code);
+  if (!parsed) return;
+  try { sessionStorage.setItem(storageKey, parsed.symbol); } catch { /* The URL still carries the selection. */ }
 }
 
 export function consumePlanSelection() {

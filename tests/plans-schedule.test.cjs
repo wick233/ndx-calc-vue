@@ -28,3 +28,16 @@ test('rolls over observed holidays and weekends at the chosen Beijing time', asy
   assert.equal(nextReminder(plan, Date.parse('2026-07-05T00:00:00Z')), Date.parse('2026-07-05T16:15:00Z'));
   assert.equal(nextReminder(plan, Date.parse('2027-03-24T00:00:00Z')), Date.parse('2027-03-28T16:15:00Z'));
 });
+
+test('supports daily frequency across weekends and US market holidays', async () => {
+  const { nextReminder, normalizePlan } = await import('../server/plans-schedule.js');
+  const daily = normalizePlan({ symbol: 'qqq', amount: 50, currency: 'USD', frequency: 'daily', time: '09:00' });
+  assert.deepEqual(daily, { symbol: 'QQQ', amount: 50, currency: 'USD', frequency: 'daily', day: 1, time: '09:00', active: true });
+  assert.throws(() => normalizePlan({ ...daily, day: 2 }));
+  // Thursday 2026-07-02 08:59 Beijing -> same day 09:00 Beijing (01:00Z)
+  assert.equal(nextReminder(daily, Date.parse('2026-07-02T00:59:00Z')), Date.parse('2026-07-02T01:00:00Z'));
+  // Thursday 2026-07-02 09:00 Beijing -> skips Friday 2026-07-03 (Independence Day observed) & weekend -> Monday 2026-07-06 09:00 Beijing
+  assert.equal(nextReminder(daily, Date.parse('2026-07-02T01:00:00Z')), Date.parse('2026-07-06T01:00:00Z'));
+  // Saturday 2026-07-04 -> Monday 2026-07-06 09:00 Beijing
+  assert.equal(nextReminder(daily, Date.parse('2026-07-04T05:00:00Z')), Date.parse('2026-07-06T01:00:00Z'));
+});

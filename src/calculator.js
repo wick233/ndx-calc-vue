@@ -1620,10 +1620,10 @@ export function mountCalculator() {
   if (toPlanLink) {
     toPlanLink.addEventListener("click", function () {
       var key = idxKey();
-      var symbol = key === "qqq" ? "QQQ" : key === "spx" ? "016452" : "021000";
+      var symbol = key === "qqq" ? "QQQ" : key === "spx" ? "513650" : "021000";
       var rawAmt = parseFloat(el.mon.n.value);
-      var freq = SIMPLE.frequency.value === "weekly" ? "weekly" : "monthly";
-      var amount = SIMPLE.frequency.value === "daily" ? readMon() : (isFinite(rawAmt) && rawAmt > 0 ? Math.round(rawAmt * 100) / 100 : 1000);
+      var freq = SIMPLE.frequency.value === "daily" ? "daily" : SIMPLE.frequency.value === "weekly" ? "weekly" : "monthly";
+      var amount = isFinite(rawAmt) && rawAmt > 0 ? Math.round(rawAmt * 100) / 100 : 1000;
       storePlanDraft({
         symbol: symbol,
         amount: amount,

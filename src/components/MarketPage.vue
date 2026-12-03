@@ -2,7 +2,10 @@
 import { computed, onMounted, ref } from 'vue';
 import FundDisclosure from './FundDisclosure.vue';
 import MarketChart from './MarketChart.vue';
+import { useTheme } from '../core/theme.js';
 import { marketInstruments, qqqMonthlyPoints } from '../data/market.js';
+
+const { theme, toggleLabel, toggleTheme } = useTheme();
 
 const query = ref('');
 const activeCode = ref('QQQ');
@@ -32,7 +35,7 @@ const lookupFundCode = computed(() => /^\d{6}$/.test(searchTerm.value) ? searchT
 const requestedSymbol = computed(() => /^[A-Z][A-Z0-9_]{1,15}:[A-Z0-9][A-Z0-9._-]{0,23}$/.test(searchTerm.value) ? searchTerm.value : '');
 const publicChartSymbol = ref('');
 const publicChartUrl = computed(() => {
-  const settings = { symbol: publicChartSymbol.value, interval: 'D', locale: 'zh_CN', theme: 'light', style: '1', allow_symbol_change: true };
+  const settings = { symbol: publicChartSymbol.value, interval: 'D', locale: 'zh_CN', theme: theme.value, style: '1', allow_symbol_change: true };
   return `https://www.tradingview-widget.com/embed-widget/advanced-chart/#${encodeURIComponent(JSON.stringify(settings))}`;
 });
 
@@ -59,8 +62,10 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
       <h1>行情</h1>
       <nav class="market-row" aria-label="页面导航">
         <a href="/" class="btn">返回计算器</a>
-        <a href="/plans" class="btn">定投提醒</a>
+        <a href="/top100" class="btn">Top100</a>
         <a href="/qqq-frequency" class="btn">QQQ 定投频率对比</a>
+        <a href="/plans" class="btn">定投提醒</a>
+        <button class="btn" type="button" @click="toggleTheme">{{ toggleLabel }}</button>
       </nav>
     </header>
     <section class="market-panel" aria-label="查找标的">

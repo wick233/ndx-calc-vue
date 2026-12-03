@@ -451,4 +451,88 @@ test('converts draft amount proportionally when switching frequency in plans', (
   assert.equal(await amount.inputValue(), '961.62');
   await frequency.selectOption('monthly');
   assert.equal(await amount.inputValue(), '4167.02');
+  await frequency.selectOption('daily');
+  assert.equal(await amount.inputValue(), '198.43');
+  await page.getByText(/将在每个美股交易日按北京时间提醒/).waitFor();
+  assert.equal(await page.locator('#plan-weekday, #plan-monthday').count(), 0);
+}));
+
+test('records priced check-ins with latest close, computes ledger P&L, and supports daily plans', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const planId = '11111111-1111-4111-8111-111111111111';
+  let plans = [{ id: planId, symbol: 'QQQ', amount: 500, currency: 'USD', frequency: 'daily', day: 1, time: '09:00', active: true, nextAt: Date.parse('2026-12-03T01:00:00Z') }];
+  let executions = [];
+  let executionSummary = [];
+  mockApi(route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/top100/stock/QQQ') {
+      return route.fulfill({ json: { ticker: 'QQQ', bars: [['2026-12-01', 240, 250], ['2026-12-02', 250, 250]] } });
+    }
+    if (url.pathname === '/api/plans' && req.method() === 'GET') {
+      return route.fulfill({ json: { plans, executions, executionSummary, barkConfigured: false } });
+    }
+    if (url.pathname === `/api/plans/${planId}/checkins` && req.method() === 'POST') {
+      const body = req.postDataJSON();
+      const shares = body.unitPrice ? Math.round((body.amount / body.unitPrice) * 1e6) / 1e6 : null;
+      const exec = { id: '22222222-2222-4222-8222-222222222222', planId, symbol: 'QQQ', amount: body.amount, currency: 'USD', unitPrice: body.unitPrice ?? null, shares, note: body.note || '', executedAt: Date.parse('2026-12-02T01:05:00Z') };
+      executions = [exec, ...executions];
+      executionSummary = [{ planId, count: 1, totalAmount: body.amount, pricedCount: 1, pricedAmount: body.amount, totalShares: shares, avgCost: body.unitPrice }];
+      return route.fulfill({ status: 201, json: { execution: exec, executionSummary } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`${origin}/plans`);
+  const card = page.getByRole('article', { name: 'QQQ' });
+  await card.getByText(/每个交易日 09:00/).waitFor();
+  await card.getByRole('button', { name: '已买入打卡' }).click();
+  await card.getByRole('button', { name: '取最新收盘价' }).click();
+  await card.getByText('预计折算 2.00 份').waitFor();
+  const priceInput = card.locator(`#checkin-price-${planId}`);
+  assert.equal(await priceInput.inputValue(), '250');
+  await priceInput.fill('200');
+  await card.getByText('预计折算 2.50 份').waitFor();
+  await card.getByRole('button', { name: '确认打卡' }).click();
+  await card.getByText(/持仓均价 200\.00 USD/).waitFor();
+  await card.getByText(/累计 2\.50 份/).waitFor();
+  await card.getByText(/估算市值 625 USD/).waitFor();
+  await card.getByText(/\+125 \(\+25\.00%\)/).waitFor();
+  await page.getByRole('button', { name: '导出 CSV' }).waitFor();
+  const postReq = requests.find(r => r.method === 'POST' && r.path.endsWith('/checkins'));
+  assert.equal(postReq.body.unitPrice, 200);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+}));
+
+test('links Top100, frequency comparison, plans symbol prefill, and subpage theme toggle', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const days = ['2026-02-27', '2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-31', '2026-04-01'];
+  const prices = [100, 120, 90, 108, 108, 110, 112];
+  mockApi(route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/top100/indices') return route.fulfill({ json: [{ id: 'top100', name: '市值 Top100' }] });
+    if (url.pathname === '/api/top100/stocks') return route.fulfill({ json: [{ rank: 1, symbol: 'NVDA', name: 'NVIDIA', market_cap_b: 3200, sector: '科技' }] });
+    if (url.pathname === '/api/top100/rank') return route.fulfill({ json: [{ rank: 1, symbol: 'NVDA', name: 'NVIDIA', chg_pct: 12, price: 112 }] });
+    if (url.pathname === '/api/top100/stock/NVDA') {
+      return route.fulfill({ json: { ticker: 'NVDA', interval: '1d', bars: days.map((d, i) => [d, prices[i], prices[i], prices[i], prices[i], 1]) } });
+    }
+    if (url.pathname === '/api/top100/fundamentals/NVDA') return route.fulfill({ json: { ticker: 'NVDA', name: 'NVIDIA Corp.', sector: '科技' } });
+    if (url.pathname === '/api/plans') return route.fulfill({ json: { plans: [], barkConfigured: false } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`${origin}/top100`);
+  await page.getByRole('heading', { name: 'NVIDIA Corp.' }).waitFor();
+  await page.getByText('-25.00%', { exact: true }).waitFor();
+  const themeBtn = page.getByRole('button', { name: /切换[深浅]色/ });
+  await themeBtn.click();
+  assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
+  await page.getByRole('link', { name: '测该股定投频率' }).click();
+  await page.getByRole('heading', { name: 'NVDA 定投频率对比' }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
+  await page.getByRole('heading', { name: '回测结果' }).waitFor();
+  await page.getByRole('link', { name: /按 NVDA 设为定投提醒/ }).click();
+  await page.getByLabel('标的代码').waitFor();
+  assert.equal(await page.getByLabel('标的代码').inputValue(), 'NVDA');
+  assert.equal(await page.getByLabel('币种').inputValue(), 'USD');
+  assert.equal(await page.getByLabel('每次金额').inputValue(), '1000');
+  assert.ok(requests.some(r => r.path === '/api/top100/stock/NVDA?range=5y&interval=1d'));
 }));

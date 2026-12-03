@@ -4,10 +4,13 @@ const { DatabaseSync } = require('node:sqlite');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 
-function db() {
+function db(withPriceMigration = true) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0001_plans.sql'), 'utf8'));
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0003_plan_executions.sql'), 'utf8'));
+  if (withPriceMigration) {
+    sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0004_execution_price.sql'), 'utf8'));
+  }
   return { prepare(sql) { return { bind(...args) {
     const stmt = sqlite.prepare(sql);
     return { first: async () => stmt.get(...args), all: async () => ({results: stmt.all(...args)}), run: async () => ({meta: { changes: stmt.run(...args).changes }}) };
@@ -123,4 +126,55 @@ test('Plan check-ins record executions and can be deleted; Webhook sends text pa
     assert.match(body.content.text, /QQQ/);
     return new Response('ok', { status: 200 });
   });
+});
+
+test('Priced check-ins compute weighted average cost, paginate, and support daily plans', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const cfg = { ...env, PLANS_DB: db() };
+  let tick = now;
+  const deps = { authenticate: async () => true, now: () => (tick += 1000) };
+  const dailyRes = await handlePlans(
+    request('/api/plans', 'POST', { symbol: 'NVDA', amount: 100, currency: 'USD', frequency: 'daily', day: 1, time: '09:00' }),
+    cfg,
+    deps,
+  );
+  assert.equal(dailyRes.status, 201);
+  const { plan: p } = await dailyRes.json();
+  assert.equal(p.frequency, 'daily');
+
+  const badPrice = await handlePlans(request(`/api/plans/${p.id}/checkins`, 'POST', { amount: 100, unitPrice: -5 }), cfg, deps);
+  assert.equal(badPrice.status, 400);
+
+  // Buy $100 at $100 (1 share), then $300 at $150 (2 shares) => total $400, 3 shares, avgCost = 133.333333
+  const c1 = await (await handlePlans(request(`/api/plans/${p.id}/checkins`, 'POST', { amount: 100, unitPrice: 100 }), cfg, deps)).json();
+  assert.equal(c1.execution.shares, 1);
+  const c2 = await (await handlePlans(request(`/api/plans/${p.id}/checkins`, 'POST', { amount: 300, unitPrice: 150, note: '加仓' }), cfg, deps)).json();
+  assert.equal(c2.execution.shares, 2);
+  assert.equal(c2.executionSummary.length, 1);
+  assert.equal(c2.executionSummary[0].count, 2);
+  assert.equal(c2.executionSummary[0].totalAmount, 400);
+  assert.equal(c2.executionSummary[0].totalShares, 3);
+  assert.equal(c2.executionSummary[0].avgCost, 133.333333);
+
+  const page1 = await (await handlePlans(request(`/api/plans/checkins?planId=${p.id}&limit=1&offset=0`), cfg, deps)).json();
+  assert.equal(page1.executions.length, 1);
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.executions[0].amount, 300);
+
+  const page2 = await (await handlePlans(request(`/api/plans/checkins?planId=${p.id}&limit=1&offset=1`), cfg, deps)).json();
+  assert.equal(page2.executions.length, 1);
+  assert.equal(page2.hasMore, false);
+  assert.equal(page2.executions[0].amount, 100);
+});
+
+test('Check-ins remain backwards-compatible before 0004 price migration is applied', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const cfg = { ...env, PLANS_DB: db(false) };
+  const deps = { authenticate: async () => true, now: () => now };
+  const { plan: p } = await (await handlePlans(request('/api/plans', 'POST', plan), cfg, deps)).json();
+  const res = await handlePlans(request(`/api/plans/${p.id}/checkins`, 'POST', { amount: 120, note: '旧库' }), cfg, deps);
+  assert.equal(res.status, 201);
+  const body = await res.json();
+  assert.equal(body.execution.unitPrice, null);
+  assert.equal(body.executionSummary[0].totalAmount, 120);
 });

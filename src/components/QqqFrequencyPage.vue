@@ -2,7 +2,10 @@
 import { computed, onMounted, ref, shallowRef } from 'vue';
 import QuoteChart from './QuoteChart.vue';
 import { compareQqqFrequencies, qqqCloseHistory } from '../core/qqq-frequency.js';
+import { useTheme } from '../core/theme.js';
+import { storePlanDraft } from '../data/market-plan.js';
 
+const { toggleLabel, toggleTheme } = useTheme();
 const presets = ['QQQ', 'SPY', 'VOO', 'NVDA', 'AAPL'];
 const symbol = ref('QQQ');
 const customSymbol = ref('');
@@ -33,13 +36,18 @@ function calculate() {
   }
 }
 
-async function load(nextSymbol = symbol.value) {
+async function load(nextSymbol = symbol.value, syncUrl = true) {
   const ticker = String(nextSymbol || 'QQQ').trim().toUpperCase();
   if (!/^[A-Z][A-Z0-9.-]{0,11}$/.test(ticker)) {
     formError.value = '请输入有效的美股或 ETF 代码（如 QQQ、SPY、AAPL）。';
     return;
   }
   symbol.value = ticker;
+  document.title = `${ticker} 定投频率对比 · 定投计算器`;
+  if (syncUrl) {
+    const nextUrl = ticker === 'QQQ' ? '/qqq-frequency' : `/qqq-frequency?symbol=${encodeURIComponent(ticker)}`;
+    window.history.replaceState(null, '', nextUrl);
+  }
   loading.value = true;
   loadError.value = false;
   formError.value = '';
@@ -59,9 +67,20 @@ async function load(nextSymbol = symbol.value) {
   }
 }
 
+function preparePlanDraft() {
+  const amt = Number(budget.value);
+  storePlanDraft({
+    symbol: symbol.value,
+    amount: Number.isFinite(amt) && amt > 0 ? Math.round(amt * 100) / 100 : 1000,
+    currency: 'USD',
+    frequency: 'monthly',
+  });
+}
+
 onMounted(() => {
-  document.title = 'QQQ 定投频率对比 · 定投计算器';
-  load();
+  const param = new URLSearchParams(window.location.search).get('symbol')?.trim().toUpperCase() || '';
+  const initial = /^[A-Z][A-Z0-9.-]{0,11}$/.test(param) ? param : 'QQQ';
+  load(initial, false);
 });
 </script>
 
@@ -73,6 +92,8 @@ onMounted(() => {
         <a class="btn" href="/">返回计算器</a>
         <a class="btn" href="/market">行情</a>
         <a class="btn" href="/top100">Top100</a>
+        <a class="btn" href="/plans">定投提醒</a>
+        <button class="btn" type="button" @click="toggleTheme">{{ toggleLabel }}</button>
       </nav>
     </header>
     <p>用相同的月度预算，比较每个交易日、每周和每月买入 {{ symbol }} 的历史结果。</p>
@@ -101,7 +122,10 @@ onMounted(() => {
       <p v-if="formError" role="alert">{{ formError }}</p>
     </form>
     <section v-if="result" class="frequency-panel" aria-labelledby="frequency-results">
-      <h2 id="frequency-results">回测结果</h2>
+      <div class="frequency-result-head">
+        <h2 id="frequency-results">回测结果</h2>
+        <a class="btn" :href="`/plans?symbol=${encodeURIComponent(symbol)}#plans-form-title`" style="text-decoration:none" @click="preparePlanDraft">按 {{ symbol }} 设为定投提醒 →</a>
+      </div>
       <p class="note">{{ result.startDate }} 至 {{ result.endDate }} · 各方案累计投入 {{ money(result.contributed) }} · 期末收盘价 {{ money(result.endClose) }}</p>
       <div class="frequency-results">
         <article v-for="strategy in result.strategies" :key="strategy.id">
@@ -134,6 +158,8 @@ onMounted(() => {
 .frequency-page nav { display: flex; flex-wrap: wrap; gap: 8px; }
 .frequency-page nav a { text-decoration: none; }
 .frequency-symbols { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+.frequency-result-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+.frequency-result-head h2 { margin: 0; }
 .frequency-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .frequency-row input { min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--field); color: var(--text-primary); font: inherit; }
 .frequency-chart { margin-top: 16px; }

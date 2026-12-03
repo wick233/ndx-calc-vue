@@ -1,7 +1,10 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import QuoteChart from './QuoteChart.vue';
+import { computePriceMetrics } from '../core/stock-metrics.js';
+import { useTheme } from '../core/theme.js';
 
+const { toggleLabel, toggleTheme } = useTheme();
 const watchlistKey = 'qd_top100_watchlist';
 function loadWatchlist() {
   try {
@@ -44,12 +47,18 @@ const filteredStocks = computed(() => {
 const selectedStock = computed(() => stocks.value.find(item => item.symbol === selected.value));
 const chartPoints = computed(() => bars.value.map(([date, , value]) => ({ date, time: Date.parse(date), value }))
   .filter(point => Number.isFinite(point.time) && Number.isFinite(point.value)));
+const stockMetrics = computed(() => computePriceMetrics(chartPoints.value));
 const priceSeries = computed(() => [{ name: selected.value, points: chartPoints.value }]);
 const compareSeries = computed(() => Object.entries(comparison.value?.series ?? {}).flatMap(([name, series]) => {
   const raw = series.data.filter(([time, price]) => Number.isFinite(time) && Number.isFinite(price) && price > 0);
   if (!raw.length) return [];
   const baseline = raw[0][1];
   return [{ name, points: raw.map(([time, price]) => ({ time, value: (price / baseline - 1) * 100 })) }];
+}));
+const compareMetrics = computed(() => Object.entries(comparison.value?.series ?? {}).flatMap(([name, series]) => {
+  const pts = (series?.data || []).map(([time, value]) => ({ time, value }));
+  const metrics = computePriceMetrics(pts);
+  return metrics ? [{ symbol: name, ...metrics }] : [];
 }));
 const compareSymbols = computed(() => [...compareSelected.value]);
 
@@ -207,7 +216,9 @@ onMounted(async () => {
       <nav class="top100-nav" aria-label="页面导航">
         <a class="btn" href="/">计算器</a>
         <a class="btn" href="/market">行情搜索</a>
+        <a class="btn" href="/qqq-frequency">频率对比</a>
         <a class="btn" href="/plans">定投提醒</a>
+        <button class="btn" type="button" @click="toggleTheme">{{ toggleLabel }}</button>
       </nav>
     </header>
 
@@ -237,8 +248,30 @@ onMounted(async () => {
 
         <template v-if="mode === 'chart'">
           <section class="top100-card" aria-labelledby="top100-company-title">
-            <div class="top100-company-heading"><div><p class="eyebrow">{{ selected }}</p><h2 id="top100-company-title">{{ profile?.name || selectedStock?.name || '选择一家公司' }}</h2><p class="top100-muted">{{ profile?.sector || selectedStock?.sector || '美国上市公司' }}<span v-if="profile?.industry"> · {{ profile.industry }}</span></p></div><div class="top100-price"><button v-if="selected" class="btn" type="button" :aria-pressed="watchlist.has(selected)" @click="toggleWatchlist(selected)">{{ watchlist.has(selected) ? '★ 已自选' : '☆ 加自选' }}</button>{{ formatMoney(chartPoints.at(-1)?.value) }}<small>{{ chartPoints.at(-1)?.date || '等待行情' }}</small></div></div>
-            <div class="top100-metrics"><div><small>区间表现</small><strong>{{ formatPercent(selectedStock?.chg_pct) }}</strong></div><div><small>市值</small><strong>{{ displayCap(selectedStock?.market_cap_b) }}</strong></div><div><small>数据截至</small><strong>{{ bars.at(-1)?.[0] || '—' }}</strong></div></div>
+            <div class="top100-company-heading">
+              <div>
+                <p class="eyebrow">{{ selected }}</p>
+                <h2 id="top100-company-title">{{ profile?.name || selectedStock?.name || '选择一家公司' }}</h2>
+                <p class="top100-muted">{{ profile?.sector || selectedStock?.sector || '美国上市公司' }}<span v-if="profile?.industry"> · {{ profile.industry }}</span></p>
+              </div>
+              <div class="top100-price">
+                {{ formatMoney(chartPoints.at(-1)?.value) }}
+                <small>{{ chartPoints.at(-1)?.date || '等待行情' }}</small>
+              </div>
+            </div>
+            <div v-if="selected" class="top100-actions">
+              <button class="btn" type="button" :aria-pressed="watchlist.has(selected)" @click="toggleWatchlist(selected)">{{ watchlist.has(selected) ? '★ 已自选' : '☆ 加自选' }}</button>
+              <a class="btn" :href="`/qqq-frequency?symbol=${encodeURIComponent(selected)}`">测该股定投频率</a>
+              <a class="btn" :href="`/plans?symbol=${encodeURIComponent(selected)}#plans-form-title`">设为定投提醒</a>
+            </div>
+            <div class="top100-metrics">
+              <div><small>区间表现</small><strong :class="{ positive: (selectedStock?.chg_pct ?? stockMetrics?.returnPct ?? 0) > 0, negative: (selectedStock?.chg_pct ?? stockMetrics?.returnPct ?? 0) < 0 }">{{ formatPercent(selectedStock?.chg_pct ?? stockMetrics?.returnPct) }}</strong></div>
+              <div><small>市值</small><strong>{{ displayCap(selectedStock?.market_cap_b) }}</strong></div>
+              <div><small>区间最高 / 最低</small><strong>{{ stockMetrics ? `${formatMoney(stockMetrics.high)} / ${formatMoney(stockMetrics.low)}` : '—' }}</strong></div>
+              <div><small>距区间高点回撤</small><strong :class="{ negative: stockMetrics && stockMetrics.drawdownFromHigh < 0 }">{{ stockMetrics ? `${stockMetrics.drawdownFromHigh.toFixed(2)}%` : '—' }}</strong></div>
+              <div><small>区间最大回撤</small><strong :class="{ negative: stockMetrics && stockMetrics.maxDrawdown < 0 }">{{ stockMetrics ? `${stockMetrics.maxDrawdown.toFixed(2)}%` : '—' }}</strong></div>
+              <div><small>年化波动率</small><strong>{{ stockMetrics?.annualizedVolatility != null ? `${stockMetrics.annualizedVolatility.toFixed(1)}%` : '—' }}</strong></div>
+            </div>
             <div class="top100-chart-wrap">
               <QuoteChart v-if="chartPoints.length" :series="priceSeries" :label="`${selected} 价格走势`" />
               <p v-else class="top100-muted">{{ loading ? '行情加载中…' : '暂无行情数据' }}</p>
@@ -258,6 +291,22 @@ onMounted(async () => {
             <div v-if="compareSeries.length" class="top100-chart-wrap">
               <p class="top100-muted">各股以区间内首个可用收盘价为基准。</p>
               <QuoteChart :series="compareSeries" label="多家公司相对走势" percent />
+              <div v-if="compareMetrics.length" class="top100-compare-table-wrap">
+                <table class="top100-compare-table">
+                  <thead>
+                    <tr><th>标的</th><th>区间涨跌</th><th>距高点回撤</th><th>最大回撤</th><th>年化波动率</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in compareMetrics" :key="row.symbol">
+                      <td><strong>{{ row.symbol }}</strong></td>
+                      <td :class="{ positive: row.returnPct > 0, negative: row.returnPct < 0 }">{{ formatPercent(row.returnPct) }}</td>
+                      <td :class="{ negative: row.drawdownFromHigh < 0 }">{{ row.drawdownFromHigh.toFixed(2) }}%</td>
+                      <td :class="{ negative: row.maxDrawdown < 0 }">{{ row.maxDrawdown.toFixed(2) }}%</td>
+                      <td>{{ row.annualizedVolatility != null ? `${row.annualizedVolatility.toFixed(1)}%` : '—' }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </section>
         </template>
@@ -282,7 +331,13 @@ onMounted(async () => {
 .top100-sort { display: flex; gap: 4px; margin-bottom: 8px; } .top100-sort .btn { padding: 6px 7px; font-size: 12px; } .top100-list { max-height: 690px; overflow: auto; } .top100-stock { width: 100%; display: grid; grid-template-columns: 28px 1fr auto; gap: 7px; align-items: center; text-align: left; padding: 9px 6px; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text-primary); } .top100-stock:hover, .top100-stock.active { background: var(--field); }
 .top100-rank, .top100-size { color: var(--text-secondary); font: 12px var(--font-mono); } .top100-symbol small { display: block; color: var(--text-secondary); font-size: 11px; margin-top: 2px; } .top100-size { text-align: right; } .top100-content { min-width: 0; } .top100-toolbar { margin-bottom: 14px; align-items: flex-start; } .top100-card { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); padding: clamp(14px, 3vw, 24px); }
 .top100-company-heading { align-items: flex-start; } .top100-company-heading h2 { margin: 5px 0 3px; font-size: clamp(21px, 3vw, 30px); } .top100-price { font: 600 23px var(--font-mono); text-align: right; } .top100-price small { display: block; color: var(--text-secondary); font: 11px var(--font-mono); margin-top: 4px; }
-.top100-metrics { display: grid; grid-template-columns: repeat(3, 1fr); margin: 20px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); } .top100-metrics div { padding: 12px 10px 12px 0; border-right: 1px solid var(--border); } .top100-metrics div:last-child { border-right: 0; padding-left: 10px; } .top100-metrics small, .top100-metrics strong { display: block; } .top100-metrics small { color: var(--text-secondary); font-size: 12px; } .top100-metrics strong { margin-top: 4px; font: 600 14px var(--font-mono); }
+.top100-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } .top100-actions a.btn, .top100-nav a.btn { text-decoration: none; }
+.top100-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 10px 14px; margin: 16px 0; padding: 12px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); } .top100-metrics div { min-width: 0; } .top100-metrics small, .top100-metrics strong { display: block; } .top100-metrics small { color: var(--text-secondary); font-size: 12px; } .top100-metrics strong { margin-top: 4px; font: 600 14px var(--font-mono); overflow-wrap: anywhere; }
+.top100-compare-table-wrap { margin-top: 14px; overflow-x: auto; }
+.top100-compare-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.top100-compare-table th, .top100-compare-table td { text-align: right; padding: 8px 6px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.top100-compare-table th:first-child, .top100-compare-table td:first-child { text-align: left; }
+.top100-compare-table th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
 .top100-chart-wrap { margin-top: 14px; background: var(--field); border-radius: 8px; padding: 12px; }
 .top100-profile { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 14px; } .top100-profile h3, .top100-mover-grid h3 { font-size: 15px; margin: 0 0 6px; } .top100-profile p { line-height: 1.7; margin: 0 0 6px; } .top100-profile small { color: var(--text-secondary); } .top100-error { padding: 10px 12px; margin-bottom: 12px; border: 1px solid #d99; color: #a33; background: #fff7f7; border-radius: 8px; }
 .top100-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-top: 12px; } .top100-compare-grid div { border-top: 1px solid var(--border); padding-top: 8px; } .top100-compare-grid span { display: block; font: 13px var(--font-mono); margin-top: 5px; } .top100-mover-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 18px; } .top100-mover-grid button { display: flex; justify-content: space-between; width: 100%; padding: 9px 0; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text-primary); text-align: left; } .positive { color: #28754f; } .negative { color: #b64c45; } .top100-footer { padding: 22px 0; color: var(--text-secondary); font-size: 12px; }

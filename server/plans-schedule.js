@@ -10,11 +10,13 @@ export function normalizePlan(input) {
   if (!/^[A-Z0-9.-]{1,15}$/.test(symbol)) throw new Error('请输入有效的美股代码');
   if (!Number.isFinite(amount) || amount < 0.01 || amount > 1e8 || Number(amount.toFixed(2)) !== amount) throw new Error('金额无效，最多两位小数');
   if (currency !== 'USD' && currency !== 'CNY') throw new Error('币种无效');
-  if (frequency !== 'weekly' && frequency !== 'monthly') throw new Error('频率无效');
-  if (!Number.isInteger(day) || day < 1 || day > (frequency === 'weekly' ? 7 : 31)) throw new Error('提醒日期无效');
+  if (frequency !== 'daily' && frequency !== 'weekly' && frequency !== 'monthly') throw new Error('频率无效');
+  const normalizedDay = frequency === 'daily' && day == null ? 1 : day;
+  const maxDay = frequency === 'daily' ? 1 : frequency === 'weekly' ? 7 : 31;
+  if (!Number.isInteger(normalizedDay) || normalizedDay < 1 || normalizedDay > maxDay) throw new Error('提醒日期无效');
   if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('提醒时间无效');
   if (typeof active !== 'boolean') throw new Error('计划状态无效');
-  return { symbol, amount, currency, frequency, day, time, active };
+  return { symbol, amount, currency, frequency, day: normalizedDay, time, active };
 }
 
 function observed(day, skipSaturday = false) {
@@ -63,6 +65,11 @@ export function nextReminder(plan, afterMs) {
     while (!isMarketDay(day)) day += DAY;
     return day + timeOffset;
   };
+  if (plan.frequency === 'daily') {
+    let day = today;
+    while (roll(day) <= afterMs) day += DAY;
+    return roll(day);
+  }
   if (plan.frequency === 'weekly') {
     // Start one cycle back so a holiday-shifted reminder in the new week is considered.
     const monday = today - ((weekday(today) + 6) % 7) * DAY;

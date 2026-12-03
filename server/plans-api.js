@@ -7,17 +7,76 @@ const reply = (payload, status = 200) => Response.json(payload, { status, header
 const error = (message, status) => reply({ error: message }, status);
 const publicPlan = ({ id, symbol, amount, currency, frequency, day, time, active, next_at }) =>
   ({ id, symbol, amount, currency, frequency, day, time, active: Boolean(active), nextAt: next_at });
-const publicExecution = ({ id, plan_id, symbol, amount, currency, note, executed_at }) =>
-  ({ id, planId: plan_id, symbol, amount, currency, note, executedAt: executed_at });
+const publicExecution = ({ id, plan_id, symbol, amount, currency, unit_price, shares, note, executed_at }) => ({
+  id,
+  planId: plan_id,
+  symbol,
+  amount,
+  currency,
+  unitPrice: Number.isFinite(unit_price) && unit_price > 0 ? unit_price : null,
+  shares: Number.isFinite(shares) && shares > 0 ? shares : null,
+  note,
+  executedAt: executed_at,
+});
 
-async function readExecutions(db) {
+const publicSummary = ({ plan_id, count, total_amount, priced_count, priced_amount, total_shares }) => {
+  const shares = Number(total_shares) || 0;
+  const pricedAmount = Number(priced_amount) || 0;
+  return {
+    planId: plan_id,
+    count: Number(count) || 0,
+    totalAmount: Math.round((Number(total_amount) || 0) * 100) / 100,
+    pricedCount: Number(priced_count) || 0,
+    pricedAmount: Math.round(pricedAmount * 100) / 100,
+    totalShares: Math.round(shares * 1e6) / 1e6,
+    avgCost: shares > 0 ? Math.round((pricedAmount / shares) * 1e6) / 1e6 : null,
+  };
+};
+
+async function readExecutions(db, { planId = null, limit = 100, offset = 0 } = {}) {
+  const where = planId ? ' WHERE plan_id=?' : '';
+  const params = planId ? [planId, limit, offset] : [limit, offset];
   try {
     const { results } = await db.prepare(
-      'SELECT id, plan_id, symbol, amount, currency, note, executed_at FROM plan_executions ORDER BY executed_at DESC LIMIT 100',
-    ).bind().all();
+      `SELECT id, plan_id, symbol, amount, currency, unit_price, shares, note, executed_at FROM plan_executions${where} ORDER BY executed_at DESC, id DESC LIMIT ? OFFSET ?`,
+    ).bind(...params).all();
     return results.map(publicExecution);
   } catch {
-    return [];
+    try {
+      const { results } = await db.prepare(
+        `SELECT id, plan_id, symbol, amount, currency, note, executed_at FROM plan_executions${where} ORDER BY executed_at DESC, id DESC LIMIT ? OFFSET ?`,
+      ).bind(...params).all();
+      return results.map(publicExecution);
+    } catch {
+      return [];
+    }
+  }
+}
+
+async function readExecutionSummary(db) {
+  try {
+    const { results } = await db.prepare(`
+      SELECT plan_id,
+             COUNT(*) AS count,
+             SUM(amount) AS total_amount,
+             SUM(CASE WHEN shares IS NOT NULL AND shares > 0 THEN 1 ELSE 0 END) AS priced_count,
+             SUM(CASE WHEN shares IS NOT NULL AND shares > 0 THEN amount ELSE 0 END) AS priced_amount,
+             SUM(CASE WHEN shares IS NOT NULL AND shares > 0 THEN shares ELSE 0 END) AS total_shares
+      FROM plan_executions
+      GROUP BY plan_id
+    `).bind().all();
+    return results.map(publicSummary);
+  } catch {
+    try {
+      const { results } = await db.prepare(`
+        SELECT plan_id, COUNT(*) AS count, SUM(amount) AS total_amount
+        FROM plan_executions
+        GROUP BY plan_id
+      `).bind().all();
+      return results.map(publicSummary);
+    } catch {
+      return [];
+    }
   }
 }
 
@@ -57,13 +116,25 @@ export async function handlePlans(request, env, deps = {}) {
     }
     if (path === base && method === 'GET') {
       const { results } = await db.prepare('SELECT * FROM plans ORDER BY created_at DESC, id').bind().all();
-      const executions = await readExecutions(db);
+      const [executions, executionSummary] = await Promise.all([readExecutions(db), readExecutionSummary(db)]);
       return reply({
         plans: results.map(publicPlan),
         executions,
+        executionSummary,
         barkConfigured: barkConfigured(env),
         webhookConfigured: webhookConfigured(env),
       });
+    }
+    if (path === `${base}/checkins` && method === 'GET') {
+      const rawPlanId = url.searchParams.get('planId');
+      if (rawPlanId && !/^[\da-f-]{36}$/.test(rawPlanId)) return error('计划编号无效', 400);
+      const rawLimit = Number(url.searchParams.get('limit') || 100);
+      const rawOffset = Number(url.searchParams.get('offset') || 0);
+      const limit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 1000 ? rawLimit : 100;
+      const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+      const rows = await readExecutions(db, { planId: rawPlanId || null, limit: limit + 1, offset });
+      const hasMore = rows.length > limit;
+      return reply({ executions: hasMore ? rows.slice(0, limit) : rows, hasMore });
     }
     if (path === `${base}/test` && method === 'POST') {
       if (!anyChannelConfigured(env)) return error('服务端尚未配置通知渠道', 503);
@@ -86,19 +157,37 @@ export async function handlePlans(request, env, deps = {}) {
       const rawAmount = body?.amount === undefined || body?.amount === '' ? plan.amount : Number(body.amount);
       if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 1_000_000) return error('实投金额无效', 400);
       const amount = Math.round(rawAmount * 100) / 100;
+      const hasPrice = body?.unitPrice !== undefined && body?.unitPrice !== '' && body?.unitPrice !== null;
+      let unitPrice = null;
+      let shares = null;
+      if (hasPrice) {
+        const rawPrice = Number(body.unitPrice);
+        if (!Number.isFinite(rawPrice) || rawPrice <= 0 || rawPrice > 1_000_000) return error('成交单价无效', 400);
+        unitPrice = Math.round(rawPrice * 1e6) / 1e6;
+        shares = Math.round((amount / unitPrice) * 1e6) / 1e6;
+      }
       const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 100) : '';
       const execId = crypto.randomUUID();
-      await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,note,executed_at) VALUES (?,?,?,?,?,?,?)')
-        .bind(execId, plan.id, plan.symbol, amount, plan.currency, note, now).run();
+      try {
+        await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?)')
+          .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, note, now).run();
+      } catch (cause) {
+        if (unitPrice !== null) throw cause;
+        await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,note,executed_at) VALUES (?,?,?,?,?,?,?)')
+          .bind(execId, plan.id, plan.symbol, amount, plan.currency, note, now).run();
+      }
+      const executionSummary = await readExecutionSummary(db);
       return reply({
-        execution: publicExecution({ id: execId, plan_id: plan.id, symbol: plan.symbol, amount, currency: plan.currency, note, executed_at: now }),
+        execution: publicExecution({ id: execId, plan_id: plan.id, symbol: plan.symbol, amount, currency: plan.currency, unit_price: unitPrice, shares, note, executed_at: now }),
+        executionSummary,
       }, 201);
     }
     const execDeleteMatch = path.match(/^\/api\/plans\/checkins\/([\da-f-]{36})$/);
     if (method === 'DELETE' && execDeleteMatch) {
       const result = await db.prepare('DELETE FROM plan_executions WHERE id=?').bind(execDeleteMatch[1]).run();
       if (!result.meta.changes) return error('找不到该打卡记录', 404);
-      return reply({ ok: true });
+      const executionSummary = await readExecutionSummary(db);
+      return reply({ ok: true, executionSummary });
     }
     const idMatch = path.match(/^\/api\/plans\/([\da-f-]{36})$/);
     if (method === 'DELETE' && idMatch) {

@@ -41,37 +41,65 @@ npm run preview
 
 ## AI 一键部署提示词
 
-如果你使用 Claude Code、Cursor、Codex 等 AI 编程助手，可以直接复制下面整段提示词发给它，让它结合当前仓库自动完成 Cloudflare 首次部署或版本升级：
+如果你使用 Claude Code、Cursor、Codex 等 AI 编程助手，先在本地配好 Cloudflare API Token（推荐，可全自动完成建库、绑定、变量和部署），再把下面的提示词整段复制发给 AI 即可。
+
+### 前置准备：获取并配置 Cloudflare API Token
+
+1. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/)，右上角头像进入 **My Profile → API Tokens → Create Token → Create Custom Token**。
+2. 在 **Permissions** 中按最小权限添加：
+   - `Account` → `Cloudflare Pages` → `Edit`
+   - `Account` → `D1` → `Edit`
+   - `Account` → `Workers Scripts` → `Edit`
+   - `Account` → `Account Settings` → `Read`
+   - （可选，如需让 AI 自动绑定自定义域名和 DNS 解析）`Zone` → `DNS` → `Edit`
+3. 在 **Account Resources** 选择你的账号（勾选了 DNS 权限时在 **Zone Resources** 选择对应域名），点击创建并复制生成的 Token。
+4. 在 Cloudflare 控制台 **Workers & Pages** 右侧栏复制你的 **Account ID**（也可配置 Token 后通过 `npx wrangler whoami` 查看）。
+5. 在当前终端会话导出环境变量并验证（**不要把 Token 写入仓库文件或提交到 Git**）：
+
+```sh
+export CLOUDFLARE_API_TOKEN="你的_API_Token"
+export CLOUDFLARE_ACCOUNT_ID="你的_Account_ID"
+npx wrangler whoami
+```
+
+> 不使用 API Token 时，也可运行 `npx wrangler login --device` 登录，但 Pages 项目的 D1 绑定与环境变量需在 Cloudflare 控制台手动填写。
+
+### 复制以下提示词发给 AI
 
 ```text
-请帮我把当前仓库部署（或升级）到 Cloudflare。请严格按照仓库 README.md 的架构和安全规范执行，不要把任何密钥或本地配置文件（如 wrangler.*.local.jsonc）提交到 Git，也不要把密钥写入前端代码。
+请帮我把当前仓库部署（或升级）到 Cloudflare。请严格按照仓库 README.md 的架构和安全规范执行：严禁把任何密钥（CLOUDFLARE_API_TOKEN、GITHUB_CLIENT_SECRET、BARK_DEVICE_KEY、WEBHOOK_URL）或本地配置文件（wrangler.*.local.jsonc）写入前端代码、打印明文到日志或提交到 Git。
 
 请按以下步骤推进：
 
-1. 检查本地环境与构建
+1. 检查本地环境、构建与 Cloudflare 凭据
    - 确认 Node.js（推荐 24）、依赖安装、运行 `npm test` 和 `npm run build` 均通过。
-   - 运行 `npx wrangler whoami` 检查 Cloudflare 登录状态；如未登录，提示我执行 `npx wrangler login --device` 并在我完成后继续。
+   - 检查环境变量 `CLOUDFLARE_API_TOKEN`（和可选 `CLOUDFLARE_ACCOUNT_ID`）是否已设置，并运行 `npx wrangler whoami` 验证账号与 Account ID。
+   - 如均未配置，提示我按 README 的步骤导出 `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 或执行 `npx wrangler login --device`，等我完成后继续。
 
 2. 一次性向我确认部署所需信息（若为已有环境升级，先检查现有配置再只问缺失项）
-   - 本次是「首次全新部署」还是「已有线上环境升级」？
+   - 本次是「首次全新部署」还是「已有线上环境升级」？Cloudflare Pages 项目名称是什么？
    - 正式访问域名（自定义域名如 https://example.com，或 pages.dev 域名，不带路径后缀）。
    - 是否启用「我的定投」（/plans）：如需启用，请向我索取 GitHub OAuth App 的 Client ID、Client Secret 以及允许登录的纯数字 GitHub User ID（并提醒我在 GitHub OAuth App 把 Homepage URL 填为正式域名、Authorization callback URL 填为 `<正式域名>/api/plans/callback`）。
    - 是否配置通知渠道：Bark 设备 Key（`BARK_DEVICE_KEY`）、可选自建 Bark 地址（`BARK_PUSH_URL`）和/或飞书/钉钉/自定义 Webhook 地址（`WEBHOOK_URL`）。
    - 是否启用 Top100 行情 D1 缓存（`TOP100_DB`）。
 
 3. 初始化并迁移两个独立的 D1 数据库（严禁混用同一个库）
-   - 定投库 `ndx-calc-plans`：创建或复用已有数据库，基于 `wrangler.plans.example.jsonc` 生成本地 `wrangler.plans.local.jsonc`（填入实际 database_id），执行远程迁移：
+   - 定投库 `ndx-calc-plans`：查询已有 D1，不存在则 `npx wrangler d1 create ndx-calc-plans` 创建；基于 `wrangler.plans.example.jsonc` 生成本地 `wrangler.plans.local.jsonc`（填入实际 database_id），执行远程迁移：
      `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`
      确保 `migrations/0001_plans.sql` 至 `0006_execution_nav_date.sql` 全部应用。
-   - Top100 缓存库 `ndx-calc-top100-cache`（如启用）：创建或复用独立数据库，基于 `wrangler.top100.example.jsonc` 生成本地 `wrangler.top100.local.jsonc`，执行：
+   - Top100 缓存库 `ndx-calc-top100-cache`（如启用）：查询或创建独立 D1 数据库，基于 `wrangler.top100.example.jsonc` 生成本地 `wrangler.top100.local.jsonc`，执行：
      `npx wrangler d1 execute ndx-calc-top100-cache --remote --file migrations/top100/0001_cache.sql --config wrangler.top100.local.jsonc`
 
-4. 部署 Cloudflare Pages 与定时提醒 Worker
-   - 确认 Cloudflare Pages 项目已通过 Git 集成构建（构建命令 `npm run build`，输出目录 `dist`，环境变量 `NODE_VERSION=24`），并绑定 D1 `PLANS_DB` -> `ndx-calc-plans`、`TOP100_DB` -> `ndx-calc-top100-cache`。
-   - 列出或帮我配置 Pages Production 环境变量与 Secret：`PLANS_ORIGIN`、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`、`GITHUB_CLIENT_SECRET`，以及已选通知变量（`BARK_DEVICE_KEY` / `BARK_PUSH_URL` / `WEBHOOK_URL`）。
+4. 自动配置并部署 Cloudflare Pages 与定时提醒 Worker
+   - 若存在 `CLOUDFLARE_API_TOKEN`：
+     - 不存在项目时先创建 Pages 项目（生产分支 `main`）；
+     - 调用 Cloudflare REST API（`PATCH https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/<project>`）自动配置 Production 环境的 D1 绑定（`PLANS_DB` -> `ndx-calc-plans`、`TOP100_DB` -> `ndx-calc-top100-cache`）、普通变量（`PLANS_ORIGIN`、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`、`BARK_PUSH_URL`）与 Secret（`GITHUB_CLIENT_SECRET`、`BARK_DEVICE_KEY`、`WEBHOOK_URL`），以及构建设置（`npm run build` / `dist` / `NODE_VERSION=24`）；
+     - 若提供了自定义域名且当前 Token 具备对应 Zone 权限，顺便绑定 Pages Custom Domain 及对应 DNS CNAME 记录；
+     - 执行 `npx wrangler pages deploy dist --project-name <project>` 发布前端与 `functions/`（若我使用 Git 集成自动构建，则提醒推送到 `main` 分支触发正式部署）。
+   - 若未使用 `CLOUDFLARE_API_TOKEN`（仅 `wrangler login`）：列出清晰的 Pages 绑定与变量清单，待我在控制台配置并重新部署后继续验收。
    - 如启用定投提醒或国内基金后台自动补录净值，部署独立定时 Worker：
      `npx wrangler deploy --config wrangler.plans.local.jsonc --keep-vars`
-     并通过 `npx wrangler secret put ... --config wrangler.plans.local.jsonc` 将 `BARK_DEVICE_KEY` / `WEBHOOK_URL` 同步写入 Worker（若未提供则跳过）。
+     并通过 `npx wrangler secret put ... --config wrangler.plans.local.jsonc`（使用 stdin 传入，避免在命令参数中暴露明文）将 `BARK_DEVICE_KEY` / `WEBHOOK_URL` 同步写入 Worker。
 
 5. 线上自动验收与安全复核
    - 请求正式域名验证以下状态：
@@ -79,7 +107,7 @@ npm run preview
      - `/manifest.webmanifest` 和 `/sw.js` 返回 200
      - `/api/plans` 未登录时返回 401（fail closed）
      - `/api/top100/indices` 和 `/api/top100/stock/QQQ?range=5y&interval=1d` 返回 200
-   - 运行 `git status` 确认没有未忽略的密钥文件或本地配置文件会被误提交，最后给我一份简洁的部署结果清单和待手工完成项（如有）。
+   - 运行 `git status` 确认没有未忽略的密钥文件或本地配置文件会被误提交，最后给我一份简洁的部署结果清单和待手工完成项（如有，例如 GitHub OAuth App 回调地址核对或 Pages 连接 Git 仓库自动构建）。
 ```
 
 ## Cloudflare Pages

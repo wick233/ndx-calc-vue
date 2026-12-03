@@ -2,11 +2,22 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import QuoteChart from './QuoteChart.vue';
 
+const watchlistKey = 'qd_top100_watchlist';
+function loadWatchlist() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(watchlistKey) || '[]');
+    return new Set(Array.isArray(raw) ? raw.filter(item => typeof item === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
 const indices = ref([]);
 const index = ref('top100');
 const stocks = ref([]);
 const query = ref('');
 const sort = ref('rank');
+const onlyWatchlist = ref(false);
 const range = ref('1mo');
 const mode = ref('chart');
 const selected = ref('');
@@ -18,13 +29,17 @@ const loading = ref(false);
 const error = ref('');
 const requestId = ref(0);
 const compareSelected = ref(new Set());
+const watchlist = ref(loadWatchlist());
 
 const filteredStocks = computed(() => {
   const term = query.value.trim().toLowerCase();
-  const result = stocks.value.filter(item => !term || `${item.symbol} ${item.name}`.toLowerCase().includes(term));
+  const result = stocks.value.filter(item => {
+    if (onlyWatchlist.value && !watchlist.value.has(item.symbol)) return false;
+    return !term || `${item.symbol} ${item.name}`.toLowerCase().includes(term);
+  });
   if (sort.value === 'name') return [...result].sort((a, b) => a.name.localeCompare(b.name));
   if (sort.value === 'mover') return [...result].sort((a, b) => (b.chg_pct ?? -Infinity) - (a.chg_pct ?? -Infinity));
-  return result;
+  return [...result].sort((a, b) => Number(watchlist.value.has(b.symbol)) - Number(watchlist.value.has(a.symbol)));
 });
 const selectedStock = computed(() => stocks.value.find(item => item.symbol === selected.value));
 const chartPoints = computed(() => bars.value.map(([date, , value]) => ({ date, time: Date.parse(date), value }))
@@ -115,6 +130,20 @@ async function loadComparison() {
   }
 }
 
+function toggleWatchlist(symbol) {
+  if (!symbol) return;
+  const next = new Set(watchlist.value);
+  if (next.has(symbol)) next.delete(symbol);
+  else next.add(symbol);
+  watchlist.value = next;
+  try { localStorage.setItem(watchlistKey, JSON.stringify([...next])); } catch { /* ignore */ }
+}
+function compareWatchlist() {
+  const symbols = [...watchlist.value].slice(0, 5);
+  if (symbols.length < 2) return;
+  compareSelected.value = new Set(symbols);
+  loadComparison();
+}
 function toggleCompare(symbol) {
   const next = new Set(compareSelected.value);
   if (next.has(symbol)) next.delete(symbol);
@@ -190,10 +219,10 @@ onMounted(async () => {
       <aside class="top100-rail" aria-label="公司列表">
         <div class="top100-rail-head"><h2>公司索引</h2><span>{{ filteredStocks.length }} 家</span></div>
         <label class="top100-search">搜索公司或代码<input v-model="query" type="search" placeholder="如 AAPL、苹果" /></label>
-        <div class="top100-sort" role="group" aria-label="排序"><button class="btn" :aria-pressed="sort === 'rank'" type="button" @click="sort = 'rank'">市值顺序</button><button class="btn" :aria-pressed="sort === 'name'" type="button" @click="sort = 'name'">名称 A-Z</button><button class="btn" :aria-pressed="sort === 'mover'" type="button" @click="sort = 'mover'">涨跌榜</button></div>
+        <div class="top100-sort" role="group" aria-label="排序"><button class="btn" :aria-pressed="sort === 'rank'" type="button" @click="sort = 'rank'">市值顺序</button><button class="btn" :aria-pressed="sort === 'name'" type="button" @click="sort = 'name'">名称 A-Z</button><button class="btn" :aria-pressed="sort === 'mover'" type="button" @click="sort = 'mover'">涨跌榜</button><button class="btn" :aria-pressed="onlyWatchlist" type="button" @click="onlyWatchlist = !onlyWatchlist">自选 ({{ watchlist.size }})</button></div>
         <div class="top100-list">
           <button v-for="(stock, position) in filteredStocks" :key="stock.symbol" class="top100-stock" :class="{ active: selected === stock.symbol }" type="button" @click="selectStock(stock.symbol)">
-            <span class="top100-rank">{{ String(stock.rank || position + 1).padStart(2, '0') }}</span><span class="top100-symbol">{{ stock.symbol }}<small>{{ stock.name }}</small></span><span class="top100-size">{{ sort === 'mover' ? formatPercent(stock.chg_pct) : displayCap(stock.market_cap_b) }}</span>
+            <span class="top100-rank">{{ String(stock.rank || position + 1).padStart(2, '0') }}</span><span class="top100-symbol">{{ watchlist.has(stock.symbol) ? '★ ' : '' }}{{ stock.symbol }}<small>{{ stock.name }}</small></span><span class="top100-size">{{ sort === 'mover' ? formatPercent(stock.chg_pct) : displayCap(stock.market_cap_b) }}</span>
           </button>
           <p v-if="!filteredStocks.length" class="top100-muted">没有匹配的公司</p>
         </div>
@@ -208,7 +237,7 @@ onMounted(async () => {
 
         <template v-if="mode === 'chart'">
           <section class="top100-card" aria-labelledby="top100-company-title">
-            <div class="top100-company-heading"><div><p class="eyebrow">{{ selected }}</p><h2 id="top100-company-title">{{ profile?.name || selectedStock?.name || '选择一家公司' }}</h2><p class="top100-muted">{{ profile?.sector || selectedStock?.sector || '美国上市公司' }}<span v-if="profile?.industry"> · {{ profile.industry }}</span></p></div><div class="top100-price">{{ formatMoney(chartPoints.at(-1)?.value) }}<small>{{ chartPoints.at(-1)?.date || '等待行情' }}</small></div></div>
+            <div class="top100-company-heading"><div><p class="eyebrow">{{ selected }}</p><h2 id="top100-company-title">{{ profile?.name || selectedStock?.name || '选择一家公司' }}</h2><p class="top100-muted">{{ profile?.sector || selectedStock?.sector || '美国上市公司' }}<span v-if="profile?.industry"> · {{ profile.industry }}</span></p></div><div class="top100-price"><button v-if="selected" class="btn" type="button" :aria-pressed="watchlist.has(selected)" @click="toggleWatchlist(selected)">{{ watchlist.has(selected) ? '★ 已自选' : '☆ 加自选' }}</button>{{ formatMoney(chartPoints.at(-1)?.value) }}<small>{{ chartPoints.at(-1)?.date || '等待行情' }}</small></div></div>
             <div class="top100-metrics"><div><small>区间表现</small><strong>{{ formatPercent(selectedStock?.chg_pct) }}</strong></div><div><small>市值</small><strong>{{ displayCap(selectedStock?.market_cap_b) }}</strong></div><div><small>数据截至</small><strong>{{ bars.at(-1)?.[0] || '—' }}</strong></div></div>
             <div class="top100-chart-wrap">
               <QuoteChart v-if="chartPoints.length" :series="priceSeries" :label="`${selected} 价格走势`" />
@@ -222,7 +251,10 @@ onMounted(async () => {
           <section class="top100-card">
             <h2>多股对比</h2>
             <p class="top100-muted">在左侧选择 2 至 5 家公司，再点击加载对比。当前已选 {{ compareSymbols.length }} 家。</p>
-            <button class="btn" type="button" :disabled="compareSymbols.length < 2" @click="loadComparison">加载对比</button>
+            <div class="top100-nav">
+              <button class="btn" type="button" :disabled="compareSymbols.length < 2" @click="loadComparison">加载对比</button>
+              <button v-if="watchlist.size >= 2" class="btn" type="button" @click="compareWatchlist">对比自选股 ({{ Math.min(watchlist.size, 5) }})</button>
+            </div>
             <div v-if="compareSeries.length" class="top100-chart-wrap">
               <p class="top100-muted">各股以区间内首个可用收盘价为基准。</p>
               <QuoteChart :series="compareSeries" label="多家公司相对走势" percent />

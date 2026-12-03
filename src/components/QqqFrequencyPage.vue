@@ -1,8 +1,11 @@
 <script setup>
-import { onMounted, ref, shallowRef } from 'vue';
+import { computed, onMounted, ref, shallowRef } from 'vue';
+import QuoteChart from './QuoteChart.vue';
 import { compareQqqFrequencies, qqqCloseHistory } from '../core/qqq-frequency.js';
 
-const source = '/api/top100/stock/QQQ?range=5y&interval=1d';
+const presets = ['QQQ', 'SPY', 'VOO', 'NVDA', 'AAPL'];
+const symbol = ref('QQQ');
+const customSymbol = ref('');
 const labels = { daily: '每个交易日', weekly: '每周', monthly: '每月' };
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const money = value => dollars.format(value);
@@ -14,6 +17,9 @@ const formError = ref('');
 const start = ref('');
 const end = ref('');
 const budget = ref(1000);
+const chartSeries = computed(() => result.value
+  ? result.value.strategies.map(strategy => ({ name: labels[strategy.id], points: strategy.points }))
+  : []);
 
 function calculate() {
   formError.value = '';
@@ -27,17 +33,26 @@ function calculate() {
   }
 }
 
-async function load() {
+async function load(nextSymbol = symbol.value) {
+  const ticker = String(nextSymbol || 'QQQ').trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9.-]{0,11}$/.test(ticker)) {
+    formError.value = '请输入有效的美股或 ETF 代码（如 QQQ、SPY、AAPL）。';
+    return;
+  }
+  symbol.value = ticker;
   loading.value = true;
   loadError.value = false;
+  formError.value = '';
+  result.value = null;
   try {
-    const response = await fetch(source, { signal: AbortSignal.timeout(15000) });
+    const response = await fetch(`/api/top100/stock/${encodeURIComponent(ticker)}?range=5y&interval=1d`, { signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error();
-    history.value = qqqCloseHistory(await response.json());
+    history.value = qqqCloseHistory(await response.json(), ticker);
     start.value = history.value.defaultStart;
     end.value = history.value.maxMonth;
     calculate();
   } catch {
+    history.value = null;
     loadError.value = true;
   } finally {
     loading.value = false;
@@ -53,17 +68,27 @@ onMounted(() => {
 <template>
   <main class="wrap frequency-page">
     <header>
-      <h1>QQQ 定投频率对比</h1>
+      <h1>{{ symbol }} 定投频率对比</h1>
       <nav aria-label="页面导航">
         <a class="btn" href="/">返回计算器</a>
         <a class="btn" href="/market">行情</a>
+        <a class="btn" href="/top100">Top100</a>
       </nav>
     </header>
-    <p>用相同的月度预算，比较每个交易日、每周和每月买入 QQQ 的历史结果。</p>
-    <p v-if="loading" role="status">正在加载 QQQ 日线…</p>
+    <p>用相同的月度预算，比较每个交易日、每周和每月买入 {{ symbol }} 的历史结果。</p>
+    <div class="frequency-panel frequency-symbols">
+      <div class="frequency-row">
+        <button v-for="item in presets" :key="item" class="btn" type="button" :aria-pressed="symbol === item" @click="load(item)">{{ item }}</button>
+      </div>
+      <form class="frequency-row" @submit.prevent="load(customSymbol)">
+        <input v-model="customSymbol" type="text" placeholder="其他代码如 MSFT" aria-label="自定义美股或 ETF 代码" maxlength="12">
+        <button class="btn" type="submit" :disabled="loading">切换标的</button>
+      </form>
+    </div>
+    <p v-if="loading" role="status">正在加载 {{ symbol }} 日线…</p>
     <div v-if="loadError" class="frequency-panel">
-      <p role="alert">暂时无法加载 QQQ 日线。</p>
-      <button class="btn" type="button" @click="load">重新加载</button>
+      <p role="alert">暂时无法加载 {{ symbol }} 日线。</p>
+      <button class="btn" type="button" @click="load(symbol)">重新加载</button>
     </div>
     <form v-if="history" class="frequency-panel" @input="result = null; formError = ''" @submit.prevent="calculate">
       <p id="frequency-coverage" class="note">可选月份 {{ history.minMonth }} 至 {{ history.maxMonth }}。日期按美国交易日，数据来自 Yahoo Finance。</p>
@@ -90,6 +115,9 @@ onMounted(() => {
           </dl>
         </article>
       </div>
+      <div v-if="chartSeries.length" class="frequency-chart">
+        <QuoteChart :series="chartSeries" :label="`${symbol} 不同定投频率市值对比`" axis-title="账户市值 (USD)" currency="USD" />
+      </div>
     </section>
     <section class="frequency-panel" aria-labelledby="frequency-method">
       <h2 id="frequency-method">买入规则</h2>
@@ -105,6 +133,10 @@ onMounted(() => {
 <style scoped>
 .frequency-page nav { display: flex; flex-wrap: wrap; gap: 8px; }
 .frequency-page nav a { text-decoration: none; }
+.frequency-symbols { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+.frequency-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.frequency-row input { min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--field); color: var(--text-primary); font: inherit; }
+.frequency-chart { margin-top: 16px; }
 .frequency-panel { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); padding: clamp(12px, 3vw, 22px); margin-block: 14px; }
 .frequency-panel h2 { font-size: 18px; margin: 0 0 8px; }
 .frequency-panel p { margin: 0 0 12px; }

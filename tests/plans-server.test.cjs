@@ -7,6 +7,7 @@ const { resolve } = require('node:path');
 function db() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0001_plans.sql'), 'utf8'));
+  sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0003_plan_executions.sql'), 'utf8'));
   return { prepare(sql) { return { bind(...args) {
     const stmt = sqlite.prepare(sql);
     return { first: async () => stmt.get(...args), all: async () => ({results: stmt.all(...args)}), run: async () => ({meta: { changes: stmt.run(...args).changes }}) };
@@ -90,4 +91,36 @@ test('Bark payload keeps key out of URL; response must confirm acceptance', asyn
   });
   await assert.rejects(sendBark(env, msg, async () => Response.json({ code: 400 })), /Bark/);
   await assert.rejects(sendBark(env, msg, async () => Response.redirect('https://other.example/push', 307)), /Bark/);
+});
+
+test('Plan check-ins record executions and can be deleted; Webhook sends text payload', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const { sendWebhook } = await import('../server/notify.js');
+  const cfg = { ...env, PLANS_DB: db(), WEBHOOK_URL: 'https://hook.example.com/notify' };
+  const deps = { authenticate: async () => true, now: () => now };
+  const { plan: p } = await (await handlePlans(request('/api/plans', 'POST', plan), cfg, deps)).json();
+  const checkinRes = await handlePlans(
+    request(`/api/plans/${p.id}/checkins`, 'POST', { amount: 250, note: '加仓' }),
+    cfg,
+    deps,
+  );
+  assert.equal(checkinRes.status, 201);
+  const { execution } = await checkinRes.json();
+  assert.equal(execution.amount, 250);
+  assert.equal(execution.note, '加仓');
+  const listRes = await (await handlePlans(request('/api/plans'), cfg, deps)).json();
+  assert.equal(listRes.executions.length, 1);
+  assert.equal(listRes.webhookConfigured, true);
+  const delRes = await handlePlans(request(`/api/plans/checkins/${execution.id}`, 'DELETE'), cfg, deps);
+  assert.equal(delRes.status, 200);
+  const afterDel = await (await handlePlans(request('/api/plans'), cfg, deps)).json();
+  assert.equal(afterDel.executions.length, 0);
+
+  await sendWebhook(cfg, { title: '定投提醒', body: 'QQQ · USD 100' }, async (url, options) => {
+    assert.equal(String(url), 'https://hook.example.com/notify');
+    const body = JSON.parse(options.body);
+    assert.equal(body.msg_type, 'text');
+    assert.match(body.content.text, /QQQ/);
+    return new Response('ok', { status: 200 });
+  });
 });

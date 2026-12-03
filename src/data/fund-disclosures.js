@@ -5,6 +5,15 @@ const shortHoldRedemption = '赎回费：持有未满 7 天 1.50%，满 7 天免
 const appPurchase = '南方基金 App 符合条件的申购和定投免申购费（固定费用除外）。';
 const netValueRule = '场外申购和赎回按有效申请日收市后计算的基金净值计价。';
 const nasdaqTrading = `${netValueRule} 境外市场休市时可能暂停申赎，确认和到账时间以南方基金 App 显示为准。`;
+const nasdaqPurchaseRules = [
+  '交易截止与计价：交易日 15:00 前提交有效申购或定投，按当日净值计价；15:00 后及非交易日顺延至下一开放日。',
+  '份额确认：QDII 基金一般于 T+2 个工作日确认份额，确认后可查询盈亏或发起赎回。',
+  '节假日安排：若遇美股休市或境内非交易日，基金可能暂停申购与定投，具体以基金公告为准。',
+];
+const nasdaqRedemptionRules = [
+  '赎回计价与到账：交易日 15:00 前提交赎回按当日净值计价；QDII 基金一般 T+2 个工作日确认，资金通常 T+4 至 T+7 个工作日到账。',
+  '持有期与费用：按「先进先出」计算持有天数；持有未满 7 天收 1.50% 赎回费，满 7 天免赎回费。',
+];
 const nasdaqTracking = {
   description: 'A 类和 I 类是同一基金的不同份额，共用一套投资组合。基金原则上按纳斯达克 100 指数的成份股和权重复制，随指数调整。科技公司权重可能较高。',
   methodology: 'https://indexes.nasdaq.com/docs/Methodology_NDX.pdf',
@@ -40,6 +49,8 @@ export const fundPresets = [
     redemption: shortHoldRedemption,
     limit: nasdaqLimit(200, '2026-07-21', '2026/07/20/267420143677'),
     trading: nasdaqTrading,
+    purchaseRules: nasdaqPurchaseRules,
+    redemptionRules: nasdaqRedemptionRules,
     tracking: nasdaqTracking,
     feeNote: 'I 类销售服务费标准为 0.10%/年。南方基金直销优惠为 0.01%/年，优惠以最新公告为准。',
     feeSource: southernPdf('2026/10/20/854348079303'),
@@ -54,6 +65,8 @@ export const fundPresets = [
     redemption: shortHoldRedemption,
     limit: nasdaqLimit(10, '2026-07-09', '2026/07/08/015716542930'),
     trading: nasdaqTrading,
+    purchaseRules: nasdaqPurchaseRules,
+    redemptionRules: nasdaqRedemptionRules,
     tracking: nasdaqTracking,
     feeSource: southernPdf('2026/10/20/746433865139'),
     extraSources: [directOffer, southernLimits],

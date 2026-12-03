@@ -150,6 +150,7 @@ function runBacktest(d, { key, name, data, rebal = "1", fxOn = false, divOn = fa
   var annuals = [], ddWorst = { v: 0, s: minS }, bands = Array.from({ length: d.yrs + 1 }, function () { return []; });
   var ones = [], oneWin = 0, oneDeep = 0;
   var tp = d.tp, tps = [], tpWin = 0, tpDeep = 0, tpHit = 0;
+  var dipBuy = d.dipBuy, dipEnds = [], dipCosts = [], dipIrrs = [], dipWin = 0, dipIrrWin = 0, dipDeep = 0, dipHit = 0;
   for (var k = 0; k < need; k++) { acc += d.payAt(k); inv.push(acc); }
   for (var s = minS; s <= maxS; s++) {
     // one = 对照组:把全部本金(acc)在第一个月一次性投进去,其余规则相同
@@ -161,6 +162,10 @@ function runBacktest(d, { key, name, data, rebal = "1", fxOn = false, divOn = fa
     // 止盈对照组:pos 持仓市值、cost 持仓成本、cash 已落袋的钱(放货基)
     var pos = d.lump, cost = d.lump, cash = 0, tpDip = 0, sold = false, tpDrawn = 0;
     var tpState = key === "mix" ? mixInitial(d.lump, data.weights) : null, tpCost = d.lump, tpCash = 0;
+    // 回撤加仓对照组:指数较窗口内高点回撤 >= dipBuy.x 时,当月定投乘以 dipBuy.m
+    var dbBal = d.lump, dbCost = d.lump, dbDrawn = 0, dbDip = 0, dbTriggered = false;
+    var dbState = key === "mix" ? mixInitial(d.lump, data.weights) : null;
+    var dbFlows = dipBuy && withIRR ? [-d.lump] : null;
     for (; mi < need; mi++) {
       var r = rets[s + mi], pay = d.payAt(mi), taking = taking0 && mi >= stopM;
       var spendNow = d.spendAt ? d.spendAt(mi) : spend;
@@ -183,9 +188,21 @@ function runBacktest(d, { key, name, data, rebal = "1", fxOn = false, divOn = fa
         }
       }
       unit *= 1 + r; peak = Math.max(peak, unit); dd = Math.min(dd, unit / peak - 1);
+      var dipTriggeredNow = dipBuy && !taking && pay > 0 && (1 - unit / peak) >= dipBuy.x;
+      var dbPay = dipTriggeredNow ? pay * dipBuy.m : pay;
+      if (dipTriggeredNow) dbTriggered = true;
       var take = 0;
       if (key !== "mix") bal = bal * (1 + r) + pay;
       if (key !== "mix") one *= 1 + r;
+      if (dipBuy) {
+        dbCost += dbPay;
+        if (key === "mix") {
+          var dr = mixStep(dbState.positions, dbState.cash, rs, data.weights, rebal, dbPay, mi + 1, data.cashRate);
+          dbState = { positions: dr.positions, cash: dr.cash }; dbBal = dr.value;
+        } else {
+          dbBal = dbBal * (1 + r) + dbPay;
+        }
+      }
       if (tp && key !== "mix") {
         pos = pos * (1 + r) + pay; cost += pay; cash *= 1 + d.bankM;
         // 浮盈到线:卖出 y,剩下的持仓成本按现价重新起算(要再涨 x 才会再卖)
@@ -210,6 +227,12 @@ function runBacktest(d, { key, name, data, rebal = "1", fxOn = false, divOn = fa
         }
         one -= take1; oneDrawn += take1;
         if (key === "mix") mixWithdraw(oneState, take1);   // 对照组的持仓也要真的扣掉,不然取出的钱还留在里面继续涨
+        var dbTake = 0;
+        if (dipBuy) {
+          dbTake = Math.min(spendNow, dbBal);
+          dbBal -= dbTake; dbDrawn += dbTake;
+          if (key === "mix") mixWithdraw(dbState, dbTake);
+        }
         if (bal <= 0 && !emptyM) emptyM = mi + 1;                        // 取空了:记下是第几个月
       } else {
         if (inv[mi] > 0 && bal / inv[mi] - 1 < dip) dip = bal / inv[mi] - 1;
@@ -218,8 +241,10 @@ function runBacktest(d, { key, name, data, rebal = "1", fxOn = false, divOn = fa
           var tpValue = key === "mix" ? tpState.positions[0] + tpState.positions[1] + tpState.cash + tpCash : pos + cash;
           if (tpValue / inv[mi] - 1 < tpDip) tpDip = tpValue / inv[mi] - 1;
         }
+        if (dipBuy && dbCost > 0 && dbBal / dbCost - 1 < dbDip) dbDip = dbBal / dbCost - 1;
       }
       if (flows) flows.push(take - pay);
+      if (dbFlows) dbFlows.push((taking ? dbTake : 0) - dbPay);
       if (withDetail && (mi + 1) % 12 === 0) bands[(mi + 1) / 12].push(bal);
     }
     var tot = bal + drawn;
@@ -236,6 +261,21 @@ function runBacktest(d, { key, name, data, rebal = "1", fxOn = false, divOn = fa
       if (tpEnd + tpDrawn > tot) tpWin++;
       if (tpDip < tpDeep) tpDeep = tpDip;
       if (sold) tpHit++;
+    }
+    if (dipBuy) {
+      dipEnds.push(dbBal);
+      dipCosts.push(dbCost);
+      if (dbBal + dbDrawn > tot) dipWin++;
+      if (dbDip < dipDeep) dipDeep = dbDip;
+      if (dbTriggered) dipHit++;
+      if (dbFlows) {
+        dbFlows[need] += dbBal;
+        var dbIrr = btIRR(dbFlows);
+        if (dbIrr !== null) {
+          dipIrrs.push(dbIrr);
+          if (irr !== null && dbIrr > irr) dipIrrWin++;
+        }
+      }
     }
     dips.push(dip);
     if (!deep || dip < deep.v) deep = { v: dip, s: s };
@@ -263,6 +303,13 @@ function runBacktest(d, { key, name, data, rebal = "1", fxOn = false, divOn = fa
     one: acc > d.lump ? { winPct: oneWin / n * 100, dip: oneDeep, med: median(ones) } : null,
     // 止盈对照(规则见 tpRule);和「一直拿着」逐个窗口比
     tp: tp ? { x: tp.x, y: tp.y, winPct: tpWin / n * 100, hitPct: tpHit / n * 100, dip: tpDeep, med: median(tps) } : null,
+    // 回撤加仓对照(规则见 dipRule)
+    dipBuy: dipBuy ? {
+      x: dipBuy.x, m: dipBuy.m, winPct: dipWin / n * 100,
+      irrWinPct: dipIrrs.length ? dipIrrWin / dipIrrs.length * 100 : null,
+      irrMed: dipIrrs.length ? btQuantile(dipIrrs, 0.5) : null,
+      hitPct: dipHit / n * 100, dip: dipDeep, med: median(dipEnds), medCost: median(dipCosts),
+    } : null,
     // 设了停投后支出才有:途中把账户取空的窗口占比、个数,以及最早取空的那个窗口
     ruin: taking0 ? { pct: ruin / n * 100, n: ruin, first: ruinFirst } : null,
     rets: rets, inv: inv, medS: ends[Math.floor(n / 2)].s, medWindowIRR: ends[Math.floor(n / 2)].irr,
@@ -281,10 +328,16 @@ function btPath(d, rets, s, strategy) {   // 起点 s 的窗口逐月市值,算�
     for (var k = 0; k < d.yrs * 12; k++) bal += d.payAt(k);
     out[0] = bal;
   }
-  var cost = bal, cash = 0;
+  var cost = bal, cash = 0, unit = 1, peak = 1;
   for (var mi = 0; mi < d.yrs * 12; mi++) {
+    var r = rets[s + mi];
+    unit *= 1 + r; peak = Math.max(peak, unit);
     var pay = strategy === "one" ? 0 : d.payAt(mi);
-    bal = bal * (1 + rets[s + mi]) + pay;
+    var taking = d.stop > 0 && mi >= stopM && d.spend > 0;
+    if (strategy === "dip" && d.dipBuy && !taking && pay > 0 && (1 - unit / peak) >= d.dipBuy.x) {
+      pay *= d.dipBuy.m;
+    }
+    bal = bal * (1 + r) + pay;
     if (strategy === "tp" && d.tp) {
       cash *= 1 + d.bankM; cost += pay;
       if (cost > 0 && bal >= cost * (1 + d.tp.x)) {
@@ -306,11 +359,18 @@ function btMixPath(d, bt, s, strategy) {
   var data = bt.data, weights = data.weights, mode = data.rebal, totalPay = 0;
   for (var k = 0; k < d.yrs * 12; k++) totalPay += d.payAt(k);
   var initial = strategy === "one" ? d.lump + totalPay : d.lump;
-  var state = mixInitial(initial, weights), out = [initial], cost = initial, tpCash = 0, sold = false;
+  var state = mixInitial(initial, weights), out = [initial], cost = initial, tpCash = 0, sold = false, unit = 1, peak = 1;
   for (var mi = 0; mi < d.yrs * 12; mi++) {
     var pay = strategy === "one" ? 0 : d.payAt(mi), idx = s + mi;
-    var step = mixStep(state.positions, state.cash, [data.assetRets[0][idx], data.assetRets[1][idx]],
-      weights, mode, pay, mi + 1, data.cashRate);
+    var rs = [data.assetRets[0][idx], data.assetRets[1][idx]];
+    var taking = d.stop > 0 && mi >= d.stop * 12 && d.spend > 0;
+    if (strategy === "dip" && d.dipBuy && !taking && pay > 0) {
+      var probe = mixStep(state.positions, state.cash, rs, weights, mode, 0, mi + 1, data.cashRate);
+      unit *= 1 + probe.return; peak = Math.max(peak, unit);
+      if ((1 - unit / peak) >= d.dipBuy.x) pay *= d.dipBuy.m;
+    }
+    var step = mixStep(state.positions, state.cash, rs, weights, mode, pay, mi + 1, data.cashRate);
+    if (strategy !== "dip") { unit *= 1 + step.return; peak = Math.max(peak, unit); }
     state = { positions: step.positions, cash: step.cash };
     var cash = state.cash;
     if (strategy === "tp" && d.tp) {

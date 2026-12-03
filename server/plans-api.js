@@ -1,11 +1,25 @@
 import { authConfigured, authenticate, completeLogin, endSession, plansOrigin, startLogin } from './plans-auth.js';
-import { barkConfigured, sendBark } from './bark.js';
+import { barkConfigured } from './bark.js';
+import { anyChannelConfigured, sendNotifications, webhookConfigured } from './notify.js';
 import { nextReminder, normalizePlan } from './plans-schedule.js';
 
 const reply = (payload, status = 200) => Response.json(payload, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 const error = (message, status) => reply({ error: message }, status);
 const publicPlan = ({ id, symbol, amount, currency, frequency, day, time, active, next_at }) =>
   ({ id, symbol, amount, currency, frequency, day, time, active: Boolean(active), nextAt: next_at });
+const publicExecution = ({ id, plan_id, symbol, amount, currency, note, executed_at }) =>
+  ({ id, planId: plan_id, symbol, amount, currency, note, executedAt: executed_at });
+
+async function readExecutions(db) {
+  try {
+    const { results } = await db.prepare(
+      'SELECT id, plan_id, symbol, amount, currency, note, executed_at FROM plan_executions ORDER BY executed_at DESC LIMIT 100',
+    ).bind().all();
+    return results.map(publicExecution);
+  } catch {
+    return [];
+  }
+}
 
 async function readInput(request) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') || '')) throw new Error('请求必须为 JSON');
@@ -43,21 +57,54 @@ export async function handlePlans(request, env, deps = {}) {
     }
     if (path === base && method === 'GET') {
       const { results } = await db.prepare('SELECT * FROM plans ORDER BY created_at DESC, id').bind().all();
-      return reply({ plans: results.map(publicPlan), barkConfigured: barkConfigured(env) });
+      const executions = await readExecutions(db);
+      return reply({
+        plans: results.map(publicPlan),
+        executions,
+        barkConfigured: barkConfigured(env),
+        webhookConfigured: webhookConfigured(env),
+      });
     }
     if (path === `${base}/test` && method === 'POST') {
-      if (!barkConfigured(env)) return error('服务端尚未配置 Bark', 503);
+      if (!anyChannelConfigured(env)) return error('服务端尚未配置通知渠道', 503);
       const result = await db.prepare(`INSERT INTO test_ping(id,retry_at) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET retry_at=excluded.retry_at WHERE retry_at<=?`)
         .bind(now + 60_000, now).run();
       if (!result.meta.changes) return error('请等待一分钟再发送测试通知', 429);
-      try { await (deps.sendBark ?? sendBark)(env, { title: '定投提醒测试', body: 'Bark 通知已连通，不会自动买入。' }); }
-      catch { return error('Bark 未确认接收，请检查服务端设置', 502); }
+      try { await (deps.sendBark ?? sendNotifications)(env, { title: '定投提醒测试', body: '定投通知渠道已连通，不会自动买入。' }); }
+      catch { return error('通知渠道未确认接收，请检查服务端设置', 502); }
+      return reply({ ok: true });
+    }
+    const checkinMatch = path.match(/^\/api\/plans\/([\da-f-]{36})\/checkins$/);
+    if (method === 'POST' && checkinMatch) {
+      const plan = await db.prepare('SELECT id, symbol, amount, currency FROM plans WHERE id=?').bind(checkinMatch[1]).first();
+      if (!plan) return error('找不到该计划', 404);
+      let body = {};
+      if ((request.headers.get('Content-Type') || '').includes('application/json')) {
+        try { body = await readInput(request); }
+        catch (e) { return error(e instanceof SyntaxError ? '请求不是有效 JSON' : e.message || '打卡参数无效', 400); }
+      }
+      const rawAmount = body?.amount === undefined || body?.amount === '' ? plan.amount : Number(body.amount);
+      if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 1_000_000) return error('实投金额无效', 400);
+      const amount = Math.round(rawAmount * 100) / 100;
+      const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 100) : '';
+      const execId = crypto.randomUUID();
+      await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,note,executed_at) VALUES (?,?,?,?,?,?,?)')
+        .bind(execId, plan.id, plan.symbol, amount, plan.currency, note, now).run();
+      return reply({
+        execution: publicExecution({ id: execId, plan_id: plan.id, symbol: plan.symbol, amount, currency: plan.currency, note, executed_at: now }),
+      }, 201);
+    }
+    const execDeleteMatch = path.match(/^\/api\/plans\/checkins\/([\da-f-]{36})$/);
+    if (method === 'DELETE' && execDeleteMatch) {
+      const result = await db.prepare('DELETE FROM plan_executions WHERE id=?').bind(execDeleteMatch[1]).run();
+      if (!result.meta.changes) return error('找不到该打卡记录', 404);
       return reply({ ok: true });
     }
     const idMatch = path.match(/^\/api\/plans\/([\da-f-]{36})$/);
     if (method === 'DELETE' && idMatch) {
       const result = await db.prepare('DELETE FROM plans WHERE id=?').bind(idMatch[1]).run();
       if (!result.meta.changes) return error('找不到该计划', 404);
+      try { await db.prepare('DELETE FROM plan_executions WHERE plan_id=?').bind(idMatch[1]).run(); } catch { /* ignore if unmigrated */ }
       return reply({ ok: true });
     }
     const creating = method === 'POST' && path === base;

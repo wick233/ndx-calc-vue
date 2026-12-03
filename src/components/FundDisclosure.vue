@@ -13,6 +13,18 @@ defineProps({ fund: { type: Object, required: true } });
         <a :href="fund.limit.notice" target="_blank" rel="noopener noreferrer">限额公告</a>
       </p>
       <p>{{ fund.trading }}</p>
+      <template v-if="fund.purchaseRules?.length">
+        <h4>场外买入规则</h4>
+        <ul class="fund-rules">
+          <li v-for="rule in fund.purchaseRules" :key="rule">{{ rule }}</li>
+        </ul>
+      </template>
+      <template v-if="fund.redemptionRules?.length">
+        <h4>场外卖出（赎回）规则</h4>
+        <ul class="fund-rules">
+          <li v-for="rule in fund.redemptionRules" :key="rule">{{ rule }}</li>
+        </ul>
+      </template>
       <p v-if="!fund.listed" class="fund-note">额度可能调整，下单前以销售渠道当日显示为准。</p>
       <h4>交易费用</h4>
       <p>{{ fund.purchase }}</p>
@@ -54,6 +66,7 @@ summary { cursor: pointer; font-weight: 600; }
 .fund-body p, .fund-body h4 { margin: 0; }
 .fund-body h4:not(:first-child) { padding-top: 6px; }
 .fund-note { color: var(--muted); }
+.fund-rules { margin: 0; padding-inline-start: 1.3em; display: grid; gap: 4px; }
 .fund-links { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 
 table { width: 100%; border-collapse: collapse; text-align: left; }

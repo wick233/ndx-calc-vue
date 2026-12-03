@@ -6,21 +6,21 @@ function shiftMonth(month, offset) {
   return date.toISOString().slice(0, 7);
 }
 
-export function qqqCloseHistory(payload) {
-  if (payload?.ticker !== 'QQQ' || payload.interval !== '1d' || !Array.isArray(payload.bars) || !payload.bars.length) {
-    throw new Error('QQQ 日线格式无效。');
+export function qqqCloseHistory(payload, expectedTicker = 'QQQ') {
+  if (payload?.ticker !== expectedTicker || payload.interval !== '1d' || !Array.isArray(payload.bars) || !payload.bars.length) {
+    throw new Error(`${expectedTicker} 日线格式无效。`);
   }
   let previous = '';
   const prices = payload.bars.map(([date, , , , close]) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date <= previous || !Number.isFinite(close) || close <= 0) {
-      throw new Error('QQQ 日线有缺失或格式错误。');
+      throw new Error(`${expectedTicker} 日线有缺失或格式错误。`);
     }
     previous = date;
     return [date, close];
   });
   const minMonth = shiftMonth(prices[0][0].slice(0, 7), 1);
   const maxMonth = shiftMonth(prices.at(-1)[0].slice(0, 7), -1);
-  if (minMonth > maxMonth) throw new Error('QQQ 日线尚未覆盖一个可用的完整月份。');
+  if (minMonth > maxMonth) throw new Error(`${expectedTicker} 日线尚未覆盖一个可用的完整月份。`);
   return { prices, minMonth, maxMonth, defaultStart: [minMonth, shiftMonth(maxMonth, -11)].sort().at(-1) };
 }
 
@@ -45,7 +45,7 @@ export function compareQqqFrequencies(prices, { start, end, budget }) {
     if (!months.has(month)) months.set(month, []);
     months.get(month).push(bar);
   }
-  const strategies = ['daily', 'weekly', 'monthly'].map(id => ({ id, count: 0, shares: 0 }));
+  const strategies = ['daily', 'weekly', 'monthly'].map(id => ({ id, count: 0, shares: 0, points: [] }));
   let previousWeek = '';
   for (let month = start; month <= end; month = shiftMonth(month, 1)) {
     const daily = months.get(month);
@@ -56,11 +56,20 @@ export function compareQqqFrequencies(prices, { start, end, budget }) {
       previousWeek = week;
       return true;
     });
-    [daily, weekly, daily.slice(0, 1)].forEach((buys, index) => {
-      const strategy = strategies[index];
-      strategy.count += buys.length;
-      for (const [, price] of buys) strategy.shares += budget / buys.length / price;
-    });
+    const weeklyDates = new Set(weekly.map(([date]) => date));
+    const monthlyDate = daily[0][0];
+    const perBuy = [budget / daily.length, budget / weekly.length, budget];
+    for (const [date, price] of daily) {
+      const time = Date.parse(date);
+      const activeBuys = [true, weeklyDates.has(date), date === monthlyDate];
+      strategies.forEach((strategy, index) => {
+        if (activeBuys[index]) {
+          strategy.count += 1;
+          strategy.shares += perBuy[index] / price;
+        }
+        strategy.points.push({ time, value: strategy.shares * price });
+      });
+    }
   }
   const contributed = budget * months.size;
   const [endDate, endClose] = months.get(end).at(-1);

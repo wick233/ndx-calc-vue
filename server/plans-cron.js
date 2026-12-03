@@ -1,8 +1,8 @@
-import { barkConfigured, sendBark } from './bark.js';
+import { anyChannelConfigured, sendNotifications } from './notify.js';
 import { nextReminder } from './plans-schedule.js';
 
-export async function sendDuePlans(env, now = Date.now(), deliver = sendBark) {
-  if (!env.PLANS_DB || !barkConfigured(env)) return { sent: 0, failed: 0, disabled: true };
+export async function sendDuePlans(env, now = Date.now(), deliver = sendNotifications) {
+  if (!env.PLANS_DB || !anyChannelConfigured(env)) return { sent: 0, failed: 0, disabled: true };
   const db = env.PLANS_DB;
   const { results } = await db.prepare(`SELECT * FROM plans WHERE active=1 AND next_at<=? AND retry_at<=? ORDER BY next_at LIMIT 20`).bind(now, now).all();
   let sent = 0, failed = 0;

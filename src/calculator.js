@@ -1,6 +1,7 @@
 import { absIndexOf, ymLabel, endAbs } from './core/calendar.js';
 import { fxApply, buildMixData, runBacktest, btPath, btMixPath } from './core/backtest.js';
 import { NDX_START, NDX_END, NDX_CLOSE, SPX_START, SPX_END, SPX_CLOSE } from './data/fallback.js';
+import { storePlanDraft } from './data/market-plan.js';
 
 // 过渡层：Vue 管理页面结构；尚未迁移的交互与图表在组件挂载后初始化。
 export function mountCalculator() {
@@ -51,6 +52,9 @@ export function mountCalculator() {
     tpOn: document.getElementById("k_tp"),
     tpx: document.getElementById("n_tpx"),
     tpy: document.getElementById("n_tpy"),
+    dipOn: document.getElementById("k_dip"),
+    dipx: document.getElementById("n_dipx"),
+    dipm: document.getElementById("n_dipm"),
     spendInfl: document.getElementById("k_spendinfl"),
     mixn: document.getElementById("n_mixn"),
     mixs: document.getElementById("n_mixs"),
@@ -456,7 +460,7 @@ export function mountCalculator() {
              payAt: payAt, startAbs: startAbs, infl: infl,
              spendAt: spendAt, spendInfl: spendInfl,
              growthOn: gOn, growth: g,
-             bankM: bank, tp: tpRule(),             // 历史回测的止盈对照用:货基月利率、止盈规则
+             bankM: bank, tp: tpRule(), dipBuy: dipRule(),             // 历史回测的止盈与回撤加仓对照
              stDesc: stageDesc(mon, yrs, st, gOn, g) };
   }
 
@@ -1091,6 +1095,13 @@ export function mountCalculator() {
     return x > 0 && y > 0 ? { x: x, y: y } : null;
   }
 
+  // 回撤加仓规则:{x: 指数自高点回撤阈值, m: 加仓倍数};没勾选或填得不对就是 null
+  function dipRule() {
+    if (!SIMPLE.dipOn.checked) return null;
+    var x = parseFloat(SIMPLE.dipx.value) / 100, m = parseFloat(SIMPLE.dipm.value);
+    return x > 0 && x < 1 && m > 1 ? { x: x, m: m } : null;
+  }
+
   /* ---- 浏览器实时层:JSONP 拉东财月K ----
      取数发生在访问者浏览器里(国内网络普遍可达东财;海外失败就走兜底),
      拉回来的数据过与 update_ndx.sh 同款防呆:名称 / 月份数 / 末月新鲜度 / 末值量级。 */
@@ -1257,7 +1268,7 @@ export function mountCalculator() {
     SIMPLE.btidx.value = "mix"; render(); saveState();
     document.getElementById("backtest-title").scrollIntoView({ behavior: "smooth", block: "start" });
   });
-  ["bt_show_one", "bt_show_tp"].forEach(function (id) {
+  ["bt_show_one", "bt_show_tp", "bt_show_dip"].forEach(function (id) {
     document.getElementById(id).addEventListener("change", function () { drawBacktestSafe(compute()); });
   });
 
@@ -1273,10 +1284,12 @@ export function mountCalculator() {
       { nm: "中位", s: bt.medS, color: "var(--scenario-mid)" },
       { nm: "最惨", s: bt.worst.s, color: "var(--scenario-worst)" }
     ];
-    var showOne = document.getElementById("bt_show_one"), showTp = document.getElementById("bt_show_tp");
-    showOne.disabled = !bt.one; showTp.disabled = !bt.tp;
+    var showOne = document.getElementById("bt_show_one"), showTp = document.getElementById("bt_show_tp"),
+        showDip = document.getElementById("bt_show_dip");
+    showOne.disabled = !bt.one; showTp.disabled = !bt.tp; showDip.disabled = !bt.dipBuy;
     if (showOne.checked && bt.one) lines.push({ nm: "一次性", s: bt.medS, strategy: "one" });
     if (showTp.checked && bt.tp) lines.push({ nm: "止盈", s: bt.medS, strategy: "tp" });
+    if (showDip.checked && bt.dipBuy) lines.push({ nm: "回撤加仓", s: bt.medS, strategy: "dip" });
     lines.forEach(function (l) {
       l.p = data.weights ? btMixPath(d, bt, l.s, l.strategy) : btPath(d, bt.rets, l.s, l.strategy); l.from = idxLabel(data.start, l.s);
       l.p.forEach(function (v) { if (v > top) top = v; });
@@ -1317,7 +1330,7 @@ export function mountCalculator() {
       btSvg.appendChild(mk("path", { d: P(l.p, 1), fill: "none", stroke: l.color || "var(--series-2)",
         "stroke-width": l.nm === "中位" ? 2.5 : 1.5, "stroke-linejoin": "round",
         opacity: l.nm === "中位" || l.strategy ? 1 : 0.55,
-        "stroke-dasharray": l.strategy === "one" ? "8 3" : l.strategy === "tp" ? "2 3" : "none" }));
+        "stroke-dasharray": l.strategy === "one" ? "8 3" : l.strategy === "tp" ? "2 3" : l.strategy === "dip" ? "5 2 2 2" : "none" }));
     });
 
     // 线尾标注:按位置排好,挤在一起就往下推开
@@ -1505,6 +1518,17 @@ export function mountCalculator() {
         "浮盈达 " + pn(bt.tp.x) + " 卖 " + pn(bt.tp.y) + "，对比一直拿着；中位数 " + yuan(bt.tp.med) + "，途中最大浮亏 −" +
         (-bt.tp.dip * 100).toFixed(0) + "%，" + bt.tp.hitPct.toFixed(0) + "% 的窗口触发过", ""]);
     }
+    if (bt.dipBuy) {
+      var pd = function (v) { return parseFloat((v * 100).toFixed(1)) + "%"; };
+      var irrTxt = bt.dipBuy.irrMed !== null
+        ? "，年化 IRR 中位数 " + (bt.dipBuy.irrMed * 100).toFixed(2) + "%" +
+          (bt.dipBuy.irrWinPct !== null ? "（" + bt.dipBuy.irrWinPct.toFixed(0) + "% 窗口 IRR 更高）" : "")
+        : "";
+      tiles.push(["若按回撤加仓", bt.dipBuy.winPct.toFixed(0) + "% 窗口市值更高",
+        "回撤达 " + pd(bt.dipBuy.x) + " 时定投 ×" + parseFloat(bt.dipBuy.m.toFixed(2)) + "；中位市值 " + yuan(bt.dipBuy.med) +
+        "（中位累计投入 " + yuan(bt.dipBuy.medCost) + "）" + irrTxt + "，途中最大浮亏 −" +
+        (-bt.dipBuy.dip * 100).toFixed(0) + "%，" + bt.dipBuy.hitPct.toFixed(0) + "% 的窗口触发过", ""]);
+    }
     // 主区只放最要紧的几格,其余收进「更多指标」
     var MAIN = ["中位数结局", "最惨窗口", "最好窗口", "亏损概率", "途中耗尽概率", "途中最大浮亏"], h2 = "";
     tiles.forEach(function (t) {
@@ -1592,6 +1616,22 @@ export function mountCalculator() {
   syncLabel();
 
   /* ---------------- 主循环 ---------------- */
+  var toPlanLink = document.getElementById("b_to_plan");
+  if (toPlanLink) {
+    toPlanLink.addEventListener("click", function () {
+      var key = idxKey();
+      var symbol = key === "qqq" ? "QQQ" : key === "spx" ? "016452" : "021000";
+      var rawAmt = parseFloat(el.mon.n.value);
+      var freq = SIMPLE.frequency.value === "weekly" ? "weekly" : "monthly";
+      var amount = SIMPLE.frequency.value === "daily" ? readMon() : (isFinite(rawAmt) && rawAmt > 0 ? Math.round(rawAmt * 100) / 100 : 1000);
+      storePlanDraft({
+        symbol: symbol,
+        amount: amount,
+        currency: symbol === "QQQ" ? "USD" : "CNY",
+        frequency: freq,
+      });
+    });
+  }
   function render() {
     syncIdx();
     syncStopRange();

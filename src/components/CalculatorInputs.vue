@@ -47,7 +47,7 @@
     </div>
     <p class="note" id="frequency-note" style="margin-top:10px">
       <span id="frequency-equivalent"></span>
-      预测和历史回测按等效月投入在月末计算。<a href="/qqq-frequency">用 QQQ 日线比较频率</a>
+      预测和历史回测按等效月投入在月末计算。<a href="/qqq-frequency">用 QQQ 日线比较频率</a> · <a id="b_to_plan" href="/plans">设为定投提醒</a>
     </p>
     <p class="note" id="netnote" style="margin-top:10px"></p>
 

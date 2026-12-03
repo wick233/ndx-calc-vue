@@ -174,3 +174,20 @@ test('mix backtest uses staged portfolio holdings and matches its one-time path'
   assert.ok(Math.abs(result.med - (expected.positions[0] + expected.positions[1] + expected.cash)) < 1e-10);
   assert.equal(result.count, 13);
 });
+
+test('dip-buying multiplies contributions when drawdown hits threshold and matches btPath', () => {
+  // 12 months: drops 25% in month 2 (100 -> 75), stays at -22% (78) in month 3, then recovers
+  const closes = [100, 100, 75, 78, 90, 100, 100, 100, 100, 100, 100, 100, 100];
+  const data = { start: '2020-01', end: '2021-01', closes };
+  const plan = {
+    yrs: 1, lump: 0, stop: 0, spend: 0, payAt: () => 100,
+    pts: [{ val: 1200, prin: 1200 }], tp: null, dipBuy: { x: 0.2, m: 2 }, bankM: 1, goalTarget: 0,
+  };
+  const result = runBacktest(plan, { key: 'ndx', name: '纳指100', data });
+  assert.equal(result.count, 1);
+  assert.equal(result.dipBuy.hitPct, 100);
+  // Months 2 and 3 (index 1: 100->75 is -25%; index 2: 75->78 is -22% from peak 100) trigger 2x = +200 extra
+  assert.equal(result.dipBuy.medCost, 1400);
+  const path = btPath(plan, result.rets, 0, 'dip');
+  assert.ok(Math.abs(path[12] - result.dipBuy.med) < 1e-9);
+});

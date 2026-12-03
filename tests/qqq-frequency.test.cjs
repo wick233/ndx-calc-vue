@@ -38,5 +38,10 @@ test('rejects unverified edge months, an empty month, and invalid budgets', asyn
   assert.throws(() => compareQqqFrequencies(prices.filter(([date]) => !date.startsWith('2024-04')), options), RangeError);
   const payload = { ticker: 'QQQ', interval: '1d', bars: prices.map(([date, close]) => [date, close, close, close, close, 1]) };
   assert.deepEqual(qqqCloseHistory(payload).prices, prices);
+  assert.deepEqual(qqqCloseHistory({ ...payload, ticker: 'SPY' }, 'SPY').prices, prices);
   assert.throws(() => qqqCloseHistory({ ...payload, bars: [...payload.bars, payload.bars.at(-1)] }));
+
+  const result = compareQqqFrequencies(prices, { start: '2024-03', end: '2024-04', budget: 120 });
+  assert.equal(result.strategies[0].points.length, 8);
+  assert.ok(Math.abs(result.strategies[2].points.at(-1).value - result.strategies[2].value) < 1e-10);
 });

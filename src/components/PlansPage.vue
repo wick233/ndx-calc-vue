@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue';
 import FundDisclosure from './FundDisclosure.vue';
 import { fundPresets } from '../data/fund-disclosures.js';
 import { findMarketInstrument } from '../data/market.js';
-import { consumePlanSelection, storePlanSelection } from '../data/market-plan.js';
+import { consumePlanDraft, consumePlanSelection, storePlanSelection } from '../data/market-plan.js';
 
 const endpoint = '/api/plans';
 const loginPath = `${endpoint}/login`;
@@ -15,7 +15,9 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
 });
 const amountFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 const plans = ref(null);
+const executions = ref([]);
 const barkConfigured = ref(false);
+const webhookConfigured = ref(false);
 const loading = ref(true);
 const pending = ref(false);
 const error = ref('');
@@ -23,6 +25,9 @@ const status = ref('');
 const feedbackArea = ref('form');
 const loginUrl = ref('');
 const editing = ref(null);
+const checkinPlanId = ref(null);
+const checkinAmount = ref('');
+const checkinNote = ref('');
 const symbolField = ref(null);
 const deleteDialog = ref(null);
 const deleting = ref(null);
@@ -30,6 +35,17 @@ const listHeading = ref(null);
 const newPlan = () => ({ symbol: '', amount: '', currency: 'USD', frequency: 'monthly', day: 1, time: '09:00' });
 const form = ref(newPlan());
 const selectedFund = computed(() => fundsByCode.get(form.value.symbol.trim()));
+const anyNotifyConfigured = computed(() => barkConfigured.value || webhookConfigured.value);
+const executionStats = computed(() => {
+  const map = new Map();
+  for (const row of executions.value) {
+    const prev = map.get(row.planId) || { count: 0, total: 0 };
+    prev.count += 1;
+    prev.total += Number(row.amount) || 0;
+    map.set(row.planId, prev);
+  }
+  return map;
+});
 
 class RequestError extends Error {}
 
@@ -62,12 +78,25 @@ async function loadPlans(feedback = '') {
     const data = await request(endpoint);
     if (!Array.isArray(data?.plans) || typeof data.barkConfigured !== 'boolean') throw new Error();
     plans.value = data.plans;
+    executions.value = Array.isArray(data.executions) ? data.executions : [];
     barkConfigured.value = data.barkConfigured;
+    webhookConfigured.value = Boolean(data.webhookConfigured);
     const pendingSymbol = consumePlanSelection();
+    const draft = consumePlanDraft();
     const selection = findMarketInstrument(new URLSearchParams(window.location.search).get('symbol') ?? pendingSymbol);
     if (selection) {
       form.value = { ...newPlan(), symbol: selection.code, currency: selection.currency };
       window.history.replaceState(null, '', '/plans');
+      await nextTick();
+      symbolField.value?.focus();
+    } else if (draft?.symbol) {
+      form.value = {
+        ...newPlan(),
+        symbol: String(draft.symbol).toUpperCase(),
+        amount: draft.amount > 0 ? String(draft.amount) : '',
+        currency: draft.currency === 'USD' ? 'USD' : 'CNY',
+        frequency: draft.frequency === 'weekly' ? 'weekly' : 'monthly',
+      };
       await nextTick();
       symbolField.value?.focus();
     }
@@ -206,20 +235,58 @@ function confirmDelete() {
     const data = await request(`${endpoint}/${encodeURIComponent(plan.id)}`, { method: 'DELETE' });
     if (data?.ok !== true) throw new Error();
     plans.value = plans.value.filter(row => row.id !== plan.id);
+    executions.value = executions.value.filter(row => row.planId !== plan.id);
     if (editing.value?.id === plan.id) resetForm();
+    if (checkinPlanId.value === plan.id) checkinPlanId.value = null;
     await nextTick();
     listHeading.value?.focus();
     return '计划已删除。';
   }, '无法删除计划，请稍后重试。');
 }
 
+function openCheckin(plan) {
+  checkinPlanId.value = plan.id;
+  checkinAmount.value = String(plan.amount);
+  checkinNote.value = '';
+}
+
+function submitCheckin(plan) {
+  const amt = Number(checkinAmount.value);
+  if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) {
+    feedbackArea.value = 'list';
+    error.value = '请输入有效的实投金额。';
+    return;
+  }
+  return mutate('list', async () => {
+    const data = await request(`${endpoint}/${encodeURIComponent(plan.id)}/checkins`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: amt, note: checkinNote.value.trim() }),
+    });
+    if (!data?.execution?.id) throw new Error();
+    executions.value = [data.execution, ...executions.value].slice(0, 100);
+    checkinPlanId.value = null;
+    return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}。`;
+  }, '无法记录打卡，请稍后重试。');
+}
+
+function deleteExecution(exec) {
+  return mutate('checkins', async () => {
+    const data = await request(`${endpoint}/checkins/${encodeURIComponent(exec.id)}`, { method: 'DELETE' });
+    if (data?.ok !== true) throw new Error();
+    executions.value = executions.value.filter(row => row.id !== exec.id);
+    return '打卡记录已删除。';
+  }, '无法删除打卡记录，请稍后重试。');
+}
+
 function sendTest() {
-  if (!barkConfigured.value) return;
+  if (!anyNotifyConfigured.value) return;
+  const label = webhookConfigured.value ? '测试通知' : 'Bark 测试通知';
   return mutate('bark', async () => {
     const data = await request(`${endpoint}/test`, { method: 'POST' });
     if (data?.ok !== true) throw new Error();
-    return 'Bark 测试通知已发送。';
-  }, '无法发送 Bark 测试通知，请稍后重试。');
+    return `${label}已发送。`;
+  }, `无法发送 ${label}，请稍后重试。`);
 }
 
 function nextReminder(nextAt) {
@@ -267,12 +334,24 @@ onMounted(() => {
           <p>{{ amountFormat.format(plan.amount) }} {{ plan.currency }} · {{ plan.frequency === 'weekly' ? `每周${weekdays[plan.day - 1]}` : `每月 ${plan.day} 日` }} {{ plan.time }}</p>
           <p v-if="fundsByCode.has(plan.symbol)">{{ fundsByCode.get(plan.symbol).name }}</p>
           <p>下次提醒：<span>{{ nextReminder(plan.nextAt) }}</span></p>
+          <p v-if="executionStats.has(plan.id)" class="sub">
+            已打卡 {{ executionStats.get(plan.id).count }} 次 · 累计实投 {{ amountFormat.format(executionStats.get(plan.id).total) }} {{ plan.currency }}
+          </p>
           <FundDisclosure v-if="fundsByCode.has(plan.symbol)" :key="plan.symbol" :fund="fundsByCode.get(plan.symbol)" />
           <div class="plans-row">
+            <button type="button" class="btn" :disabled="pending" @click="openCheckin(plan)">已买入打卡</button>
             <button type="button" class="btn" :disabled="pending" @click="editPlan(plan)">编辑</button>
             <button type="button" class="btn" :disabled="pending" @click="togglePlan(plan)">{{ plan.active ? '暂停' : '恢复' }}</button>
             <button type="button" class="btn" :disabled="pending" @click="askToDelete(plan)">删除</button>
           </div>
+          <form v-if="checkinPlanId === plan.id" class="plans-checkin-form" @submit.prevent="submitCheckin(plan)">
+            <label>实投金额 ({{ plan.currency }}) <input v-model="checkinAmount" type="number" step="0.01" min="0.01" max="1000000" required></label>
+            <label>备注（可选） <input v-model="checkinNote" type="text" maxlength="100" placeholder="如：净值 1.85 / 加仓"></label>
+            <div class="plans-row">
+              <button type="submit" class="btn" :disabled="pending">确认打卡</button>
+              <button type="button" class="btn" :disabled="pending" @click="checkinPlanId = null">取消</button>
+            </div>
+          </form>
         </article>
         <template v-if="feedbackArea === 'list'">
           <p v-if="error" role="alert">{{ error }}</p>
@@ -341,10 +420,29 @@ onMounted(() => {
         </template>
       </section>
 
+      <section v-if="executions.length" class="plans-panel" aria-labelledby="checkins-title">
+        <h2 id="checkins-title">实盘打卡记录</h2>
+        <article v-for="exec in executions.slice(0, 20)" :key="exec.id" class="plans-row" style="justify-content: space-between;">
+          <div>
+            <strong>{{ exec.symbol }}</strong> · {{ amountFormat.format(exec.amount) }} {{ exec.currency }}
+            <span class="sub"> · {{ dateFormat.format(exec.executedAt) }}</span>
+            <span v-if="exec.note" class="sub"> · {{ exec.note }}</span>
+          </div>
+          <button type="button" class="btn" :disabled="pending" @click="deleteExecution(exec)">撤销</button>
+        </article>
+        <template v-if="feedbackArea === 'checkins'">
+          <p v-if="error" role="alert">{{ error }}</p>
+          <p v-if="status" role="status">{{ status }}</p>
+        </template>
+      </section>
+
       <section class="plans-panel" aria-labelledby="bark-title">
-        <h2 id="bark-title">Bark 通知</h2>
-        <p>{{ barkConfigured ? 'Bark 已配置。' : 'Bark 尚未配置。' }}</p>
-        <button class="btn" type="button" :disabled="!barkConfigured || pending" @click="sendTest">发送 Bark 测试通知</button>
+        <h2 id="bark-title">通知渠道</h2>
+        <p>
+          Bark：{{ barkConfigured ? '已配置' : '未配置' }} ·
+          Webhook（飞书 / 钉钉 / 自定义）：{{ webhookConfigured ? '已配置' : '未配置' }}
+        </p>
+        <button class="btn" type="button" :disabled="!anyNotifyConfigured || pending" @click="sendTest">{{ webhookConfigured ? '发送测试通知' : '发送 Bark 测试通知' }}</button>
         <template v-if="feedbackArea === 'bark'">
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="status" role="status">{{ status }}</p>
@@ -373,6 +471,23 @@ onMounted(() => {
 .plans-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .plans-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .plans-badge { color: var(--text-secondary); font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
+.plans-checkin-form {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+}
+.plans-checkin-form label { display: grid; gap: 4px; font-size: 13px; }
+.plans-checkin-form input {
+  font: inherit;
+  background: var(--field);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
 .plans-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
 .fund-presets { grid-column: 1 / -1; }
 .fund-presets p { margin: 0; }

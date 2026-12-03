@@ -75,6 +75,15 @@
       <input type="number" id="n_tpy" inputmode="decimal" min="5" max="100" step="5" value="50" aria-label="止盈卖出持仓比例">
       <span class="unit">% 持仓 —— 每月看一次；卖出的钱转货基（1.5%/年）不再买回，剩余持仓成本重算，定投照常</span>
     </div>
+    <!-- 回撤加仓对照：指数较窗口内高点回撤达到阈值时，当月定投金额按倍数加码 -->
+    <div class="optrow">
+      <input type="checkbox" id="k_dip">
+      <label for="k_dip">回撤加仓对照：指数自高点回撤达</label>
+      <input type="number" id="n_dipx" inputmode="decimal" min="5" max="80" step="5" value="15" aria-label="回撤触发百分比">
+      <span class="unit">% 时，当月定投 ×</span>
+      <input type="number" id="n_dipm" inputmode="decimal" min="1.1" max="5" step="0.1" value="2" aria-label="回撤加仓倍数">
+      <span class="unit">倍 —— 每月收盘对比窗口内历史高点，停投后不触发</span>
+    </div>
     <p class="bt-note" id="btmeta"></p>
     <p class="bt-err hidden" id="bterr" role="alert"></p>
     <div class="dd" id="btgrid"></div>
@@ -92,6 +101,7 @@
       <div class="optrow">
         <label><input type="checkbox" id="bt_show_one"> 显示一次性投入对照</label>
         <label><input type="checkbox" id="bt_show_tp"> 显示止盈对照</label>
+        <label><input type="checkbox" id="bt_show_dip"> 显示回撤加仓对照</label>
       </div>
       <div class="chart-box" id="btbox">
         <div class="chart-scroll"><svg id="btsvg" role="img" aria-label="最好、中位、最惨三个历史窗口的账户市值曲线"></svg></div>
@@ -101,7 +111,7 @@
         <span><span class="swatch" style="width:14px;height:2px;border-radius:1px;background:var(--scenario-best)"></span>最好窗口</span>
         <span><span class="swatch" style="width:14px;height:2px;border-radius:1px;background:var(--scenario-mid)"></span>中位窗口</span>
         <span><span class="swatch" style="width:14px;height:2px;border-radius:1px;background:var(--scenario-worst)"></span>最惨窗口</span>
-        <span><span class="swatch" style="width:14px;height:0;border-top:2px dashed var(--series-2);background:none"></span>一次性投入 / 止盈对照（勾选后显示，同中位窗口起点）</span>
+        <span><span class="swatch" style="width:14px;height:0;border-top:2px dashed var(--series-2);background:none"></span>一次性投入 / 止盈 / 回撤加仓对照（勾选后显示，同中位窗口起点）</span>
         <span><span class="swatch" style="width:14px;background:var(--series-2);opacity:.3"></span>中间一半窗口的范围（每年末的 25%～75% 分位）</span>
         <span><span class="swatch" style="width:14px;height:2px;border-radius:1px;background:var(--series-1)"></span>累计投入本金</span>
         <span><span class="swatch" style="width:14px;height:0;border-top:2px dashed var(--text-muted);background:none"></span>固定利率投影</span>

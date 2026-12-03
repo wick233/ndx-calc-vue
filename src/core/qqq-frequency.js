@@ -19,9 +19,10 @@ export function qqqCloseHistory(payload, expectedTicker = 'QQQ') {
     return [date, close];
   });
   const minMonth = shiftMonth(prices[0][0].slice(0, 7), 1);
-  const maxMonth = shiftMonth(prices.at(-1)[0].slice(0, 7), -1);
+  const currentMonth = prices.at(-1)[0].slice(0, 7);
+  const maxMonth = shiftMonth(currentMonth, -1);
   if (minMonth > maxMonth) throw new Error(`${expectedTicker} 日线尚未覆盖一个可用的完整月份。`);
-  return { prices, minMonth, maxMonth, defaultStart: minMonth };
+  return { prices, minMonth, maxMonth, currentMonth, defaultStart: minMonth };
 }
 
 function weekStart(date) {
@@ -30,13 +31,16 @@ function weekStart(date) {
   return day.toISOString().slice(0, 10);
 }
 
-export function compareQqqFrequencies(prices, { start, end, budget }) {
+export function compareQqqFrequencies(prices, { start, end, budget, allowCurrentMonth = false }) {
   if (!Number.isFinite(budget) || budget < 0.01 || budget > 1_000_000 || Math.abs(budget * 100 - Math.round(budget * 100)) > 1e-6) {
     throw new RangeError('请输入 0.01 至 1,000,000 美元的月预算，最多两位小数。');
   }
+  const firstMonth = prices[0][0].slice(0, 7);
+  const lastMonth = prices.at(-1)[0].slice(0, 7);
+  const invalidEnd = allowCurrentMonth ? end > lastMonth : end >= lastMonth;
   if (!monthPattern.test(start) || !monthPattern.test(end) || start > end ||
-      start <= prices[0][0].slice(0, 7) || end >= prices.at(-1)[0].slice(0, 7)) {
-    throw new RangeError('请选择数据覆盖范围内的完整月份，起始月份须早于或等于结束月份。');
+      start <= firstMonth || invalidEnd) {
+    throw new RangeError('请选择数据覆盖范围内的有效月份，起始月份须早于或等于结束月份。');
   }
   const months = new Map();
   for (const bar of prices) {
@@ -75,6 +79,7 @@ export function compareQqqFrequencies(prices, { start, end, budget }) {
   const [endDate, endClose] = months.get(end).at(-1);
   return {
     startDate: months.get(start)[0][0], endDate, endClose, contributed,
+    isPartialEnd: end === lastMonth,
     strategies: strategies.map(strategy => {
       const value = strategy.shares * endClose;
       const gain = value - contributed;

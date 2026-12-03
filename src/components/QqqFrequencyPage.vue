@@ -8,6 +8,9 @@ import { storePlanDraft } from '../data/market-plan.js';
 const { toggleLabel, toggleTheme } = useTheme();
 const presets = ['QQQ', 'SPY', 'VOO', 'NVDA', 'AAPL'];
 const rangePresets = [
+  { key: 'current', label: '本月' },
+  { months: 3, label: '近 3 月' },
+  { months: 6, label: '近半年' },
   { months: 12, label: '近 1 年' },
   { months: 36, label: '近 3 年' },
   { months: 0, label: '近 5 年（全部）' },
@@ -36,15 +39,23 @@ function startForMonths(months) {
   return candidate < history.value.minMonth ? history.value.minMonth : candidate;
 }
 
-function isRangeActive(months) {
+function isRangeActive(item) {
   if (!history.value) return false;
-  return end.value === history.value.maxMonth && start.value === startForMonths(months);
+  if (item.key === 'current') {
+    return start.value === history.value.currentMonth && end.value === history.value.currentMonth;
+  }
+  return end.value === history.value.maxMonth && start.value === startForMonths(item.months);
 }
 
-function applyRange(months) {
+function applyRange(item) {
   if (!history.value) return;
-  start.value = startForMonths(months);
-  end.value = history.value.maxMonth;
+  if (item.key === 'current') {
+    start.value = history.value.currentMonth;
+    end.value = history.value.currentMonth;
+  } else {
+    start.value = startForMonths(item.months);
+    end.value = history.value.maxMonth;
+  }
   calculate();
 }
 
@@ -52,7 +63,10 @@ function calculate() {
   formError.value = '';
   try {
     result.value = compareQqqFrequencies(history.value.prices, {
-      start: start.value, end: end.value, budget: Number(budget.value),
+      start: start.value,
+      end: end.value,
+      budget: Number(budget.value),
+      allowCurrentMonth: end.value === history.value?.currentMonth,
     });
   } catch (error) {
     result.value = null;
@@ -136,14 +150,14 @@ onMounted(() => {
       <button class="btn" type="button" @click="load(symbol)">重新加载</button>
     </div>
     <form v-if="history" class="frequency-panel" @input="result = null; formError = ''" @submit.prevent="calculate">
-      <p id="frequency-coverage" class="note">可选月份 {{ history.minMonth }} 至 {{ history.maxMonth }}（默认展示全部可用近 5 年日线）。日期按美国交易日，数据来自 Yahoo Finance。</p>
+      <p id="frequency-coverage" class="note">可选月份 {{ history.minMonth }} 至 {{ history.currentMonth }}（默认展示近 5 年完整月份；点「本月」可看当月截至最新交易日）。日期按美国交易日，数据来自 Yahoo Finance。</p>
       <div class="frequency-row" role="group" aria-label="快捷时间区间" style="margin-bottom: 12px;">
-        <button v-for="item in rangePresets" :key="item.months" class="btn" type="button" :aria-pressed="isRangeActive(item.months)" @click="applyRange(item.months)">{{ item.label }}</button>
+        <button v-for="item in rangePresets" :key="item.key ?? item.months" class="btn" type="button" :aria-pressed="isRangeActive(item)" @click="applyRange(item)">{{ item.label }}</button>
       </div>
       <div class="frequency-fields">
         <label>每月预算（美元）<input v-model="budget" type="number" min="0.01" max="1000000" step="0.01" required></label>
-        <label>起始月份<input v-model="start" type="month" placeholder="YYYY-MM" :min="history.minMonth" :max="history.maxMonth" aria-describedby="frequency-coverage" required></label>
-        <label>结束月份<input v-model="end" type="month" placeholder="YYYY-MM" :min="history.minMonth" :max="history.maxMonth" aria-describedby="frequency-coverage" required></label>
+        <label>起始月份<input v-model="start" type="month" placeholder="YYYY-MM" :min="history.minMonth" :max="history.currentMonth" aria-describedby="frequency-coverage" required></label>
+        <label>结束月份<input v-model="end" type="month" placeholder="YYYY-MM" :min="history.minMonth" :max="history.currentMonth" aria-describedby="frequency-coverage" required></label>
       </div>
       <button class="btn" type="submit">计算对比</button>
       <p v-if="formError" role="alert">{{ formError }}</p>
@@ -153,7 +167,10 @@ onMounted(() => {
         <h2 id="frequency-results">回测结果</h2>
         <a class="btn" :href="`/plans?symbol=${encodeURIComponent(symbol)}#plans-form-title`" style="text-decoration:none" @click="preparePlanDraft">按 {{ symbol }} 设为定投提醒 →</a>
       </div>
-      <p class="note">{{ result.startDate }} 至 {{ result.endDate }} · 各方案累计投入 {{ money(result.contributed) }} · 期末收盘价 {{ money(result.endClose) }}</p>
+      <p class="note">
+        {{ result.startDate }} 至 {{ result.endDate }} · 各方案累计投入 {{ money(result.contributed) }} · 期末收盘价 {{ money(result.endClose) }}
+        <span v-if="result.isPartialEnd"> · 含本月截至最新交易日（预算按已发生交易日均分）</span>
+      </p>
       <div class="frequency-results">
         <article v-for="strategy in result.strategies" :key="strategy.id">
           <h3>{{ labels[strategy.id] }}</h3>

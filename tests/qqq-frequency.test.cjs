@@ -58,7 +58,15 @@ test('rejects unverified edge months, an empty month, and invalid budgets', asyn
   const multiYear = qqqCloseHistory({ ticker: 'NVDA', interval: '1d', bars: multiYearBars }, 'NVDA');
   assert.equal(multiYear.minMonth, '2022-01');
   assert.equal(multiYear.maxMonth, '2026-11');
+  assert.equal(multiYear.currentMonth, '2026-12');
   assert.equal(multiYear.defaultStart, '2022-01');
+
+  // allowCurrentMonth enables partial current-month comparison
+  const partial = compareQqqFrequencies(prices, { start: '2024-05', end: '2024-05', budget: 120, allowCurrentMonth: true });
+  assert.equal(partial.isPartialEnd, true);
+  assert.equal(partial.startDate, '2024-05-01');
+  assert.equal(partial.endDate, '2024-05-01');
+  assert.equal(partial.strategies[0].value, 120);
 
   const result = compareQqqFrequencies(prices, { start: '2024-03', end: '2024-04', budget: 120 });
   assert.equal(result.strategies[0].points.length, 8);

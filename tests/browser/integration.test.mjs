@@ -206,6 +206,13 @@ test('end-to-end integration across real D1, Cron, 5y frequency, cloud watchlist
     await page.getByRole('heading', { name: '回测结果' }).waitFor();
     assert.equal(await page.getByLabel('起始月份').inputValue(), '2021-12');
     assert.equal(await page.getByLabel('结束月份').inputValue(), '2026-11');
+    await page.getByRole('button', { name: '本月' }).click();
+    assert.equal(await page.getByLabel('起始月份').inputValue(), '2026-12');
+    assert.equal(await page.getByLabel('结束月份').inputValue(), '2026-12');
+    await page.getByRole('button', { name: '近 3 月' }).click();
+    assert.equal(await page.getByLabel('起始月份').inputValue(), '2026-09');
+    await page.getByRole('button', { name: '近半年' }).click();
+    assert.equal(await page.getByLabel('起始月份').inputValue(), '2026-06');
     await page.getByRole('button', { name: '近 1 年' }).click();
     assert.equal(await page.getByLabel('起始月份').inputValue(), '2025-12');
     await page.getByRole('button', { name: '近 3 年' }).click();

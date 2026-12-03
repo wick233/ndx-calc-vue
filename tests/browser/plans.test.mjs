@@ -268,10 +268,15 @@ test('creates, edits, pauses, and resumes a plan using the API contract', () => 
   assert.equal(await amount.inputValue(), '125.25');
   await currency.selectOption('CNY');
   await frequency.selectOption('weekly');
+  assert.equal(await amount.inputValue(), '28.9');
+  await frequency.selectOption('daily');
+  assert.equal(await amount.inputValue(), '5.96');
+  await frequency.selectOption('weekly');
+  assert.equal(await amount.inputValue(), '28.88');
   await page.getByLabel('每周星期').selectOption('7');
   await page.getByRole('button', { name: '保存修改' }).click();
   await card.getByText(/每周日/).waitFor();
-  const updated = { ...created, currency: 'CNY', frequency: 'weekly', day: 7, active: true };
+  const updated = { ...created, amount: 28.88, currency: 'CNY', frequency: 'weekly', day: 7, active: true };
   assert.deepEqual(requests[2], { method: 'PUT', path: '/api/plans/p1', body: updated });
   await card.getByRole('button', { name: '暂停' }).click();
   await card.getByText('已暂停', { exact: true }).waitFor();

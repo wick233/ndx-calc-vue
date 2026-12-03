@@ -301,7 +301,7 @@ function changeFrequency() {
   const toFreq = form.value.frequency;
   previousFrequency.value = toFreq;
   form.value.day = 1;
-  if (editing.value || fromFreq === toFreq) return;
+  if (fromFreq === toFreq) return;
   const amount = Number(form.value.amount.trim());
   if (!Number.isFinite(amount) || amount <= 0) return;
   const fromPeriods = periodsPerYear[fromFreq] || 12;

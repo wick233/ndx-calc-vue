@@ -125,6 +125,41 @@ export async function handlePlans(request, env, deps = {}) {
         webhookConfigured: webhookConfigured(env),
       });
     }
+    if (path === `${base}/watchlist` && method === 'GET') {
+      try {
+        const { results } = await db.prepare('SELECT symbol FROM top100_watchlist ORDER BY created_at ASC, symbol ASC').bind().all();
+        return reply({ symbols: results.map(row => row.symbol), migrated: true });
+      } catch {
+        return reply({ symbols: [], migrated: false });
+      }
+    }
+    if (path === `${base}/watchlist` && method === 'PUT') {
+      let body;
+      try { body = await readInput(request); }
+      catch (e) { return error(e instanceof SyntaxError ? '请求不是有效 JSON' : e.message || '自选列表无效', 400); }
+      if (!Array.isArray(body?.symbols)) return error('自选列表格式无效', 400);
+      const unique = [];
+      const seen = new Set();
+      for (const raw of body.symbols) {
+        if (typeof raw !== 'string') return error('自选标的代码无效', 400);
+        const symbol = raw.trim().toUpperCase();
+        if (!/^[A-Z0-9.-]{1,15}$/.test(symbol)) return error('自选标的代码无效', 400);
+        if (!seen.has(symbol)) {
+          seen.add(symbol);
+          unique.push(symbol);
+        }
+      }
+      if (unique.length > 100) return error('最多保存 100 只自选股', 400);
+      try {
+        await db.prepare('DELETE FROM top100_watchlist').bind().run();
+        for (let i = 0; i < unique.length; i++) {
+          await db.prepare('INSERT INTO top100_watchlist (symbol, created_at) VALUES (?, ?)').bind(unique[i], now + i).run();
+        }
+      } catch {
+        return error('云端自选尚未初始化，请先应用最新数据库迁移', 503);
+      }
+      return reply({ symbols: unique });
+    }
     if (path === `${base}/checkins` && method === 'GET') {
       const rawPlanId = url.searchParams.get('planId');
       if (rawPlanId && !/^[\da-f-]{36}$/.test(rawPlanId)) return error('计划编号无效', 400);

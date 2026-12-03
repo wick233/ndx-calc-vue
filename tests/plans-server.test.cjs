@@ -4,12 +4,15 @@ const { DatabaseSync } = require('node:sqlite');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 
-function db(withPriceMigration = true) {
+function db(withPriceMigration = true, withWatchlistMigration = true) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0001_plans.sql'), 'utf8'));
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0003_plan_executions.sql'), 'utf8'));
   if (withPriceMigration) {
     sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0004_execution_price.sql'), 'utf8'));
+  }
+  if (withWatchlistMigration) {
+    sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0005_watchlist.sql'), 'utf8'));
   }
   return { prepare(sql) { return { bind(...args) {
     const stmt = sqlite.prepare(sql);
@@ -177,4 +180,27 @@ test('Check-ins remain backwards-compatible before 0004 price migration is appli
   const body = await res.json();
   assert.equal(body.execution.unitPrice, null);
   assert.equal(body.executionSummary[0].totalAmount, 120);
+});
+
+test('Top100 watchlist syncs via authenticated D1 API and degrades gracefully when unmigrated', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const cfg = { ...env, PLANS_DB: db() };
+  const deps = { authenticate: async () => true, now: () => now };
+  assert.equal((await handlePlans(request('/api/plans/watchlist'), cfg)).status, 401);
+  assert.equal((await handlePlans(request('/api/plans/watchlist', 'PUT', { symbols: ['AAPL'] }, 'https://other.example'), cfg, deps)).status, 403);
+  assert.equal((await handlePlans(request('/api/plans/watchlist', 'PUT', { symbols: ['bad symbol!'] }), cfg, deps)).status, 400);
+
+  const putRes = await handlePlans(request('/api/plans/watchlist', 'PUT', { symbols: ['aapl', 'NVDA', 'AAPL'] }), cfg, deps);
+  assert.equal(putRes.status, 200);
+  assert.deepEqual((await putRes.json()).symbols, ['AAPL', 'NVDA']);
+
+  const getRes = await handlePlans(request('/api/plans/watchlist'), cfg, deps);
+  assert.equal(getRes.status, 200);
+  assert.deepEqual(await getRes.json(), { symbols: ['AAPL', 'NVDA'], migrated: true });
+
+  const unmigratedCfg = { ...env, PLANS_DB: db(true, false) };
+  const unmigratedGet = await handlePlans(request('/api/plans/watchlist'), unmigratedCfg, deps);
+  assert.equal(unmigratedGet.status, 200);
+  assert.deepEqual(await unmigratedGet.json(), { symbols: [], migrated: false });
+  assert.equal((await handlePlans(request('/api/plans/watchlist', 'PUT', { symbols: ['AAPL'] }), unmigratedCfg, deps)).status, 503);
 });

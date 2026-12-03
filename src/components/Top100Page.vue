@@ -6,6 +6,7 @@ import { useTheme } from '../core/theme.js';
 
 const { toggleLabel, toggleTheme } = useTheme();
 const watchlistKey = 'qd_top100_watchlist';
+const cloudSyncKey = 'qd_top100_cloud_sync';
 function loadWatchlist() {
   try {
     const raw = JSON.parse(localStorage.getItem(watchlistKey) || '[]');
@@ -13,6 +14,15 @@ function loadWatchlist() {
   } catch {
     return new Set();
   }
+}
+function loadCloudSyncOptIn() {
+  try { return localStorage.getItem(cloudSyncKey) === '1'; } catch { return false; }
+}
+function saveCloudSyncOptIn(enabled) {
+  try {
+    if (enabled) localStorage.setItem(cloudSyncKey, '1');
+    else localStorage.removeItem(cloudSyncKey);
+  } catch { /* ignore */ }
 }
 
 const indices = ref([]);
@@ -33,6 +43,10 @@ const error = ref('');
 const requestId = ref(0);
 const compareSelected = ref(new Set());
 const watchlist = ref(loadWatchlist());
+const cloudSyncEnabled = ref(loadCloudSyncOptIn());
+const syncingWatchlist = ref(false);
+const syncNotice = ref('');
+const syncNeedsLogin = ref(false);
 
 const filteredStocks = computed(() => {
   const term = query.value.trim().toLowerCase();
@@ -139,13 +153,90 @@ async function loadComparison() {
   }
 }
 
+function saveLocalWatchlist(set) {
+  watchlist.value = set;
+  try { localStorage.setItem(watchlistKey, JSON.stringify([...set])); } catch { /* ignore */ }
+}
+
+async function pushWatchlistToCloud(symbols) {
+  const response = await fetch('/api/plans/watchlist', {
+    method: 'PUT',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ symbols }),
+  });
+  if (response.status === 401 || response.status === 403) {
+    cloudSyncEnabled.value = false;
+    saveCloudSyncOptIn(false);
+    syncNeedsLogin.value = true;
+    syncNotice.value = '登录已失效，当前自选仅保存在本机浏览器。';
+    return false;
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    syncNotice.value = body.error || '云端同步失败，当前自选已保存在本机。';
+    return false;
+  }
+  return true;
+}
+
+async function syncWatchlist(silent = false) {
+  if (syncingWatchlist.value) return;
+  syncingWatchlist.value = true;
+  if (!silent) {
+    syncNotice.value = '';
+    syncNeedsLogin.value = false;
+  }
+  try {
+    const response = await fetch('/api/plans/watchlist', { cache: 'no-store' });
+    if (response.status === 401 || response.status === 403) {
+      cloudSyncEnabled.value = false;
+      saveCloudSyncOptIn(false);
+      syncNeedsLogin.value = true;
+      if (!silent) syncNotice.value = '请先登录「定投提醒」后再开启云端自选同步。';
+      return;
+    }
+    if (!response.ok) {
+      if (!silent) syncNotice.value = '定投云端服务暂不可用，当前自选保存在本机。';
+      return;
+    }
+    const data = await response.json();
+    if (data?.migrated === false) {
+      if (!silent) syncNotice.value = '云端自选数据表尚未迁移，暂存本机浏览器。';
+      return;
+    }
+    const remote = Array.isArray(data?.symbols) ? data.symbols : [];
+    const merged = new Set([...remote, ...watchlist.value]);
+    saveLocalWatchlist(merged);
+    const mergedList = [...merged];
+    const remoteSet = new Set(remote);
+    const needsPush = mergedList.length !== remoteSet.size || mergedList.some(sym => !remoteSet.has(sym));
+    if (needsPush) {
+      const ok = await pushWatchlistToCloud(mergedList);
+      if (!ok) return;
+    }
+    cloudSyncEnabled.value = true;
+    saveCloudSyncOptIn(true);
+    syncNeedsLogin.value = false;
+    if (!silent) syncNotice.value = `已与云端同步（共 ${mergedList.length} 只自选）。`;
+  } catch {
+    if (!silent) syncNotice.value = '网络异常，暂无法连接云端自选。';
+  } finally {
+    syncingWatchlist.value = false;
+  }
+}
+
 function toggleWatchlist(symbol) {
   if (!symbol) return;
   const next = new Set(watchlist.value);
   if (next.has(symbol)) next.delete(symbol);
   else next.add(symbol);
-  watchlist.value = next;
-  try { localStorage.setItem(watchlistKey, JSON.stringify([...next])); } catch { /* ignore */ }
+  saveLocalWatchlist(next);
+  if (cloudSyncEnabled.value) {
+    pushWatchlistToCloud([...next]).then(ok => {
+      if (ok) syncNotice.value = `已同步云端（${next.size} 只自选）`;
+    });
+  }
 }
 function compareWatchlist() {
   const symbols = [...watchlist.value].slice(0, 5);
@@ -202,6 +293,7 @@ watch(index, () => {
 onMounted(async () => {
   document.title = 'Top100 · 行情';
   try { await loadIndices(); await loadStocks(); } catch (cause) { error.value = `页面初始化失败：${cause.message}`; }
+  if (cloudSyncEnabled.value) syncWatchlist(true);
 });
 </script>
 
@@ -230,7 +322,17 @@ onMounted(async () => {
       <aside class="top100-rail" aria-label="公司列表">
         <div class="top100-rail-head"><h2>公司索引</h2><span>{{ filteredStocks.length }} 家</span></div>
         <label class="top100-search">搜索公司或代码<input v-model="query" type="search" placeholder="如 AAPL、苹果" /></label>
-        <div class="top100-sort" role="group" aria-label="排序"><button class="btn" :aria-pressed="sort === 'rank'" type="button" @click="sort = 'rank'">市值顺序</button><button class="btn" :aria-pressed="sort === 'name'" type="button" @click="sort = 'name'">名称 A-Z</button><button class="btn" :aria-pressed="sort === 'mover'" type="button" @click="sort = 'mover'">涨跌榜</button><button class="btn" :aria-pressed="onlyWatchlist" type="button" @click="onlyWatchlist = !onlyWatchlist">自选 ({{ watchlist.size }})</button></div>
+        <div class="top100-sort" role="group" aria-label="排序">
+          <button class="btn" :aria-pressed="sort === 'rank'" type="button" @click="sort = 'rank'">市值顺序</button>
+          <button class="btn" :aria-pressed="sort === 'name'" type="button" @click="sort = 'name'">名称 A-Z</button>
+          <button class="btn" :aria-pressed="sort === 'mover'" type="button" @click="sort = 'mover'">涨跌榜</button>
+          <button class="btn" :aria-pressed="onlyWatchlist" type="button" @click="onlyWatchlist = !onlyWatchlist">自选 ({{ watchlist.size }})</button>
+          <button class="btn" :aria-pressed="cloudSyncEnabled" :disabled="syncingWatchlist" type="button" @click="syncWatchlist(false)">{{ syncingWatchlist ? '同步中…' : cloudSyncEnabled ? '✓ 云同步' : '云同步' }}</button>
+        </div>
+        <p v-if="syncNotice" class="top100-sync-note" role="status">
+          {{ syncNotice }}
+          <a v-if="syncNeedsLogin" href="/plans">前往登录 →</a>
+        </p>
         <div class="top100-list">
           <button v-for="(stock, position) in filteredStocks" :key="stock.symbol" class="top100-stock" :class="{ active: selected === stock.symbol }" type="button" @click="selectStock(stock.symbol)">
             <span class="top100-rank">{{ String(stock.rank || position + 1).padStart(2, '0') }}</span><span class="top100-symbol">{{ watchlist.has(stock.symbol) ? '★ ' : '' }}{{ stock.symbol }}<small>{{ stock.name }}</small></span><span class="top100-size">{{ sort === 'mover' ? formatPercent(stock.chg_pct) : displayCap(stock.market_cap_b) }}</span>
@@ -328,7 +430,7 @@ onMounted(async () => {
 .top100-tabs { padding: 14px 0; } .top100-layout { display: grid; grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); gap: 22px; } .top100-rail { min-width: 0; border-right: 1px solid var(--border); padding-right: 16px; }
 .top100-rail-head h2, .top100-card h2 { margin: 0; font-size: 20px; } .top100-rail-head span { color: var(--text-secondary); font: 12px var(--font-mono); }
 .top100-search { display: block; margin: 14px 0 8px; color: var(--text-secondary); font-size: 13px; } .top100-search input { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--field); color: var(--text-primary); }
-.top100-sort { display: flex; gap: 4px; margin-bottom: 8px; } .top100-sort .btn { padding: 6px 7px; font-size: 12px; } .top100-list { max-height: 690px; overflow: auto; } .top100-stock { width: 100%; display: grid; grid-template-columns: 28px 1fr auto; gap: 7px; align-items: center; text-align: left; padding: 9px 6px; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text-primary); } .top100-stock:hover, .top100-stock.active { background: var(--field); }
+.top100-sort { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; } .top100-sort .btn { padding: 6px 7px; font-size: 12px; } .top100-sync-note { margin: 0 0 8px; font-size: 12px; color: var(--text-secondary); } .top100-sync-note a { color: var(--text-primary); } .top100-list { max-height: 690px; overflow: auto; } .top100-stock { width: 100%; display: grid; grid-template-columns: 28px 1fr auto; gap: 7px; align-items: center; text-align: left; padding: 9px 6px; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text-primary); } .top100-stock:hover, .top100-stock.active { background: var(--field); }
 .top100-rank, .top100-size { color: var(--text-secondary); font: 12px var(--font-mono); } .top100-symbol small { display: block; color: var(--text-secondary); font-size: 11px; margin-top: 2px; } .top100-size { text-align: right; } .top100-content { min-width: 0; } .top100-toolbar { margin-bottom: 14px; align-items: flex-start; } .top100-card { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); padding: clamp(14px, 3vw, 24px); }
 .top100-company-heading { align-items: flex-start; } .top100-company-heading h2 { margin: 5px 0 3px; font-size: clamp(21px, 3vw, 30px); } .top100-price { font: 600 23px var(--font-mono); text-align: right; } .top100-price small { display: block; color: var(--text-secondary); font: 11px var(--font-mono); margin-top: 4px; }
 .top100-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } .top100-actions a.btn, .top100-nav a.btn { text-decoration: none; }

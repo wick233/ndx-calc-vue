@@ -15,3 +15,14 @@ test('every inline <script> in index.html parses', () => {
     assert.doesNotThrow(() => new vm.Script(code, { filename: 'index.html#inline-script-' + (i + 1) }));
   });
 });
+
+test('PWA manifest and service worker are valid', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'public', 'manifest.webmanifest'), 'utf8'));
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+  for (const icon of manifest.icons) {
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', icon.src.replace(/^\//, ''))));
+  }
+  const sw = fs.readFileSync(path.join(__dirname, '..', 'public', 'sw.js'), 'utf8');
+  assert.doesNotThrow(() => new vm.Script(sw, { filename: 'public/sw.js' }));
+});

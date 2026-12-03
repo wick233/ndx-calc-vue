@@ -536,3 +536,53 @@ test('links Top100, frequency comparison, plans symbol prefill, and subpage them
   assert.equal(await page.getByLabel('每次金额').inputValue(), '1000');
   assert.ok(requests.some(r => r.path === '/api/top100/stock/NVDA?range=5y&interval=1d'));
 }));
+
+test('Top100 cloud watchlist sync prompts login when unauthorized and merges + persists when logged in', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const symbols = [
+    { rank: 1, symbol: 'AAPL', name: 'Apple', market_cap_b: 3350, sector: '科技' },
+    { rank: 2, symbol: 'NVDA', name: 'NVIDIA', market_cap_b: 3200, sector: '科技' },
+  ];
+  let authorized = false;
+  let cloudSymbols = ['NVDA'];
+  mockApi(route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/top100/indices') return route.fulfill({ json: [{ id: 'top100', name: '市值 Top100' }] });
+    if (url.pathname === '/api/top100/stocks') return route.fulfill({ json: symbols });
+    if (url.pathname === '/api/top100/rank') return route.fulfill({ json: symbols.map(r => ({ ...r, chg_pct: 1.5, price: 200 })) });
+    if (url.pathname.startsWith('/api/top100/stock/')) return route.fulfill({ json: { bars: [['2026-11-28', 195, 200], ['2026-12-01', 200, 205]] } });
+    if (url.pathname.startsWith('/api/top100/fundamentals/')) return route.fulfill({ json: { ticker: 'AAPL', name: 'Apple Inc.', sector: '科技' } });
+    if (url.pathname === '/api/plans/watchlist') {
+      if (!authorized) return route.fulfill({ status: 401, json: { error: '请先登录', loginUrl: '/api/plans/login' } });
+      if (req.method() === 'GET') return route.fulfill({ json: { symbols: cloudSymbols, migrated: true } });
+      if (req.method() === 'PUT') {
+        cloudSymbols = req.postDataJSON().symbols;
+        return route.fulfill({ json: { symbols: cloudSymbols } });
+      }
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`${origin}/top100`);
+  await page.getByRole('heading', { name: 'Apple Inc.' }).waitFor();
+  // Add AAPL locally first; no /api/plans request should have fired yet.
+  await page.getByRole('button', { name: '☆ 加自选' }).click();
+  assert.ok(!requests.some(r => r.path.startsWith('/api/plans/')));
+
+  // Click cloud sync while unauthenticated -> shows login hint.
+  await page.getByRole('button', { name: '云同步' }).click();
+  await page.getByText(/请先登录「定投提醒」后再开启云端自选同步/).waitFor();
+  await page.getByRole('link', { name: '前往登录 →' }).waitFor();
+
+  // Now simulate logged-in session -> merges cloud [NVDA] + local [AAPL] and pushes merged list.
+  authorized = true;
+  await page.getByRole('button', { name: '云同步' }).click();
+  await page.getByText('已与云端同步（共 2 只自选）。').waitFor();
+  assert.deepEqual(cloudSymbols, ['NVDA', 'AAPL']);
+  await page.getByRole('button', { name: '自选 (2)' }).waitFor();
+
+  // Removing AAPL while cloud sync is enabled immediately updates cloud.
+  await page.getByRole('button', { name: '★ 已自选' }).click();
+  await page.getByText('已同步云端（1 只自选）').waitFor();
+  assert.deepEqual(cloudSymbols, ['NVDA']);
+}));

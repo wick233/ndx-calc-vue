@@ -1,5 +1,6 @@
 import { authConfigured, authenticate, completeLogin, endSession, plansOrigin, startLogin } from './plans-auth.js';
 import { barkConfigured } from './bark.js';
+import { backfillPendingNavs, fetchEastmoneyNavList, findNavForDate, isCnFundCode, isValidYmd, resolveFundNavDate } from './fund-nav.js';
 import { anyChannelConfigured, sendNotifications, webhookConfigured } from './notify.js';
 import { nextReminder, normalizePlan } from './plans-schedule.js';
 
@@ -7,7 +8,7 @@ const reply = (payload, status = 200) => Response.json(payload, { status, header
 const error = (message, status) => reply({ error: message }, status);
 const publicPlan = ({ id, symbol, amount, currency, frequency, day, time, active, next_at }) =>
   ({ id, symbol, amount, currency, frequency, day, time, active: Boolean(active), nextAt: next_at });
-const publicExecution = ({ id, plan_id, symbol, amount, currency, unit_price, shares, note, executed_at }) => ({
+const publicExecution = ({ id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, note, executed_at }) => ({
   id,
   planId: plan_id,
   symbol,
@@ -15,6 +16,7 @@ const publicExecution = ({ id, plan_id, symbol, amount, currency, unit_price, sh
   currency,
   unitPrice: Number.isFinite(unit_price) && unit_price > 0 ? unit_price : null,
   shares: Number.isFinite(shares) && shares > 0 ? shares : null,
+  navDate: typeof nav_date === 'string' && nav_date ? nav_date : null,
   note,
   executedAt: executed_at,
 });
@@ -36,21 +38,21 @@ const publicSummary = ({ plan_id, count, total_amount, priced_count, priced_amou
 async function readExecutions(db, { planId = null, limit = 100, offset = 0 } = {}) {
   const where = planId ? ' WHERE plan_id=?' : '';
   const params = planId ? [planId, limit, offset] : [limit, offset];
-  try {
-    const { results } = await db.prepare(
-      `SELECT id, plan_id, symbol, amount, currency, unit_price, shares, note, executed_at FROM plan_executions${where} ORDER BY executed_at DESC, id DESC LIMIT ? OFFSET ?`,
-    ).bind(...params).all();
-    return results.map(publicExecution);
-  } catch {
+  for (const cols of [
+    'id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, note, executed_at',
+    'id, plan_id, symbol, amount, currency, unit_price, shares, note, executed_at',
+    'id, plan_id, symbol, amount, currency, note, executed_at',
+  ]) {
     try {
       const { results } = await db.prepare(
-        `SELECT id, plan_id, symbol, amount, currency, note, executed_at FROM plan_executions${where} ORDER BY executed_at DESC, id DESC LIMIT ? OFFSET ?`,
+        `SELECT ${cols} FROM plan_executions${where} ORDER BY executed_at DESC, id DESC LIMIT ? OFFSET ?`,
       ).bind(...params).all();
       return results.map(publicExecution);
     } catch {
-      return [];
+      // Fallback for databases that have not run newer migrations yet.
     }
   }
+  return [];
 }
 
 async function readExecutionSummary(db) {
@@ -115,15 +117,51 @@ export async function handlePlans(request, env, deps = {}) {
       return reply({ error: '请先登录', loginUrl: `${base}/login` }, 401);
     }
     if (path === base && method === 'GET') {
+      const backfill = await backfillPendingNavs(db, now, deps.fetcher ?? fetch);
       const { results } = await db.prepare('SELECT * FROM plans ORDER BY created_at DESC, id').bind().all();
       const [executions, executionSummary] = await Promise.all([readExecutions(db), readExecutionSummary(db)]);
       return reply({
         plans: results.map(publicPlan),
         executions,
         executionSummary,
+        autoFilledNavCount: backfill.updated,
         barkConfigured: barkConfigured(env),
         webhookConfigured: webhookConfigured(env),
       });
+    }
+    const fundNavMatch = path.match(/^\/api\/plans\/fund-nav\/(\d{6})$/);
+    if (method === 'GET' && fundNavMatch) {
+      const code = fundNavMatch[1];
+      const targetDate = url.searchParams.get('date') || '';
+      if (targetDate && !isValidYmd(targetDate)) return error('净值日期格式无效', 400);
+      const fetcher = deps.fetcher ?? fetch;
+      try {
+        const list = await fetchEastmoneyNavList(code, fetcher, targetDate ? 30 : 1);
+        const { matched, latest } = findNavForDate(list, targetDate);
+        if (!latest) return error('暂未获取到该基金最新净值', 502);
+        if (targetDate && !matched) {
+          return reply({
+            code,
+            matched: false,
+            requestedDate: targetDate,
+            latestDate: latest.date,
+            latestPrice: latest.price,
+            source: 'eastmoney',
+          });
+        }
+        const row = matched || latest;
+        return reply({
+          code,
+          matched: true,
+          price: row.price,
+          date: row.date,
+          changePct: row.changePct,
+          purchaseStatus: row.purchaseStatus,
+          source: 'eastmoney',
+        });
+      } catch {
+        return error('暂未获取到该基金最新净值', 502);
+      }
     }
     if (path === `${base}/watchlist` && method === 'GET') {
       try {
@@ -159,6 +197,11 @@ export async function handlePlans(request, env, deps = {}) {
         return error('云端自选尚未初始化，请先应用最新数据库迁移', 503);
       }
       return reply({ symbols: unique });
+    }
+    if (path === `${base}/checkins/sync-nav` && method === 'POST') {
+      const backfill = await backfillPendingNavs(db, now, deps.fetcher ?? fetch);
+      const [executions, executionSummary] = await Promise.all([readExecutions(db), readExecutionSummary(db)]);
+      return reply({ updated: backfill.updated, checked: backfill.checked, executions, executionSummary });
     }
     if (path === `${base}/checkins` && method === 'GET') {
       const rawPlanId = url.searchParams.get('planId');
@@ -201,25 +244,72 @@ export async function handlePlans(request, env, deps = {}) {
         unitPrice = Math.round(rawPrice * 1e6) / 1e6;
         shares = Math.round((amount / unitPrice) * 1e6) / 1e6;
       }
+      let navDate = null;
+      if (body?.navDate !== undefined && body?.navDate !== '' && body?.navDate !== null) {
+        if (!isValidYmd(body.navDate)) return error('净值日期格式无效', 400);
+        navDate = body.navDate;
+      } else if (isCnFundCode(plan.symbol) && unitPrice === null) {
+        const timing = body?.tradeTiming === 'after15' ? 'after15' : body?.tradeTiming === 'before15' ? 'before15' : 'auto';
+        navDate = resolveFundNavDate(now, timing);
+      }
       const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 100) : '';
       const execId = crypto.randomUUID();
       try {
-        await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?)')
-          .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, note, now).run();
-      } catch (cause) {
-        if (unitPrice !== null) throw cause;
-        await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,note,executed_at) VALUES (?,?,?,?,?,?,?)')
-          .bind(execId, plan.id, plan.symbol, amount, plan.currency, note, now).run();
+        await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,nav_date,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+          .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, navDate, note, now).run();
+      } catch {
+        try {
+          await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?)')
+            .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, note, now).run();
+          navDate = null;
+        } catch (cause) {
+          if (unitPrice !== null) throw cause;
+          await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,note,executed_at) VALUES (?,?,?,?,?,?,?)')
+            .bind(execId, plan.id, plan.symbol, amount, plan.currency, note, now).run();
+          navDate = null;
+        }
       }
       const executionSummary = await readExecutionSummary(db);
       return reply({
-        execution: publicExecution({ id: execId, plan_id: plan.id, symbol: plan.symbol, amount, currency: plan.currency, unit_price: unitPrice, shares, note, executed_at: now }),
+        execution: publicExecution({ id: execId, plan_id: plan.id, symbol: plan.symbol, amount, currency: plan.currency, unit_price: unitPrice, shares, nav_date: navDate, note, executed_at: now }),
         executionSummary,
       }, 201);
     }
-    const execDeleteMatch = path.match(/^\/api\/plans\/checkins\/([\da-f-]{36})$/);
-    if (method === 'DELETE' && execDeleteMatch) {
-      const result = await db.prepare('DELETE FROM plan_executions WHERE id=?').bind(execDeleteMatch[1]).run();
+    const execIdMatch = path.match(/^\/api\/plans\/checkins\/([\da-f-]{36})$/);
+    if (method === 'PATCH' && execIdMatch) {
+      let existing;
+      try {
+        existing = await db.prepare('SELECT id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, note, executed_at FROM plan_executions WHERE id=?')
+          .bind(execIdMatch[1]).first();
+      } catch {
+        existing = await db.prepare('SELECT id, plan_id, symbol, amount, currency, unit_price, shares, note, executed_at FROM plan_executions WHERE id=?')
+          .bind(execIdMatch[1]).first();
+      }
+      if (!existing) return error('找不到该打卡记录', 404);
+      let body;
+      try { body = await readInput(request); }
+      catch (e) { return error(e instanceof SyntaxError ? '请求不是有效 JSON' : e.message || '补录参数无效', 400); }
+      const rawPrice = Number(body?.unitPrice);
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0 || rawPrice > 1_000_000) return error('成交单价无效', 400);
+      const unitPrice = Math.round(rawPrice * 1e6) / 1e6;
+      const shares = Math.round((Number(existing.amount) / unitPrice) * 1e6) / 1e6;
+      const navDate = body?.navDate && isValidYmd(body.navDate) ? body.navDate : (existing.nav_date ?? null);
+      const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 100) : existing.note;
+      try {
+        await db.prepare('UPDATE plan_executions SET unit_price=?, shares=?, nav_date=?, note=? WHERE id=?')
+          .bind(unitPrice, shares, navDate, note, existing.id).run();
+      } catch {
+        await db.prepare('UPDATE plan_executions SET unit_price=?, shares=?, note=? WHERE id=?')
+          .bind(unitPrice, shares, note, existing.id).run();
+      }
+      const executionSummary = await readExecutionSummary(db);
+      return reply({
+        execution: publicExecution({ ...existing, unit_price: unitPrice, shares, nav_date: navDate, note }),
+        executionSummary,
+      });
+    }
+    if (method === 'DELETE' && execIdMatch) {
+      const result = await db.prepare('DELETE FROM plan_executions WHERE id=?').bind(execIdMatch[1]).run();
       if (!result.meta.changes) return error('找不到该打卡记录', 404);
       const executionSummary = await readExecutionSummary(db);
       return reply({ ok: true, executionSummary });

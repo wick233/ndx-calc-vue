@@ -40,7 +40,11 @@ const editing = ref(null);
 const checkinPlanId = ref(null);
 const checkinAmount = ref('');
 const checkinPrice = ref('');
+const checkinTiming = ref('before15');
 const checkinNote = ref('');
+const editingExecId = ref(null);
+const editingExecPrice = ref('');
+const syncingPendingNav = ref(false);
 const symbolField = ref(null);
 const deleteDialog = ref(null);
 const deleting = ref(null);
@@ -51,7 +55,36 @@ const previousFrequency = ref('monthly');
 
 const selectedFund = computed(() => fundsByCode.get(form.value.symbol.trim()));
 const anyNotifyConfigured = computed(() => barkConfigured.value || webhookConfigured.value);
-const isQuoteFetchable = symbol => /^[A-Z][A-Z0-9.-]{0,11}$/.test(symbol);
+const isUsTicker = symbol => /^[A-Z][A-Z0-9.-]{0,11}$/.test(symbol);
+const isCnFund = symbol => /^\d{6}$/.test(symbol);
+const isQuoteFetchable = symbol => isUsTicker(symbol) || isCnFund(symbol);
+const pendingNavCount = computed(() => executions.value.filter(row => !row.unitPrice && row.navDate).length);
+
+function beijingNowParts(ms = Date.now()) {
+  const shifted = new Date(ms + 8 * 3_600_000);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    dow: shifted.getUTCDay(),
+    hour: shifted.getUTCHours(),
+  };
+}
+
+function defaultTradeTiming(ms = Date.now()) {
+  return beijingNowParts(ms).hour >= 15 ? 'after15' : 'before15';
+}
+
+function computeExpectedNavDate(timing, ms = Date.now()) {
+  const bj = beijingNowParts(ms);
+  let cursor = Date.UTC(bj.year, bj.month - 1, bj.day);
+  const dow = new Date(cursor).getUTCDay();
+  if (timing === 'after15' && dow >= 1 && dow <= 5) cursor += 86_400_000;
+  while (new Date(cursor).getUTCDay() === 0 || new Date(cursor).getUTCDay() === 6) cursor += 86_400_000;
+  const out = new Date(cursor);
+  const pad = n => String(n).padStart(2, '0');
+  return `${out.getUTCFullYear()}-${pad(out.getUTCMonth() + 1)}-${pad(out.getUTCDate())}`;
+}
 
 const previewShares = computed(() => {
   const amt = Number(checkinAmount.value);
@@ -161,7 +194,24 @@ function planValuation(plan) {
 }
 
 async function fetchLatestClose(symbol) {
-  if (!isQuoteFetchable(symbol)) return null;
+  if (isCnFund(symbol)) {
+    try {
+      const response = await fetch(`${endpoint}/fund-nav/${encodeURIComponent(symbol)}`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      const price = Number(data?.price);
+      if (!Number.isFinite(price) || price <= 0) return null;
+      const quote = { price, date: data.date || '', source: 'eastmoney' };
+      quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
+      return quote;
+    } catch {
+      return null;
+    }
+  }
+  if (!isUsTicker(symbol)) return null;
   try {
     const response = await fetch(`/api/top100/stock/${encodeURIComponent(symbol)}?range=1wk&interval=1d`, {
       signal: AbortSignal.timeout(10000),
@@ -172,7 +222,7 @@ async function fetchLatestClose(symbol) {
     for (let i = bars.length - 1; i >= 0; i--) {
       const [date, , close] = bars[i] || [];
       if (Number.isFinite(close) && close > 0) {
-        const quote = { price: close, date: date || '' };
+        const quote = { price: close, date: date || '', source: 'top100' };
         quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
         return quote;
       }
@@ -225,6 +275,10 @@ async function loadPlans(feedback = '') {
     hasMoreExecutions.value = executions.value.length >= 100;
     barkConfigured.value = data.barkConfigured;
     webhookConfigured.value = Boolean(data.webhookConfigured);
+    if (data.autoFilledNavCount > 0) {
+      feedbackArea.value = 'checkins';
+      status.value = `已自动补录 ${data.autoFilledNavCount} 条国内基金确认净值。`;
+    }
     const pendingSymbol = consumePlanSelection();
     const draft = consumePlanDraft();
     const urlSelection = parsePlanSymbol(new URLSearchParams(window.location.search).get('symbol') ?? pendingSymbol);
@@ -419,7 +473,10 @@ function confirmDelete() {
 function openCheckin(plan) {
   checkinPlanId.value = plan.id;
   checkinAmount.value = String(plan.amount);
-  checkinPrice.value = quotesBySymbol.value[plan.symbol]?.price ? String(quotesBySymbol.value[plan.symbol].price) : '';
+  checkinTiming.value = defaultTradeTiming();
+  checkinPrice.value = !isCnFund(plan.symbol) && quotesBySymbol.value[plan.symbol]?.price
+    ? String(quotesBySymbol.value[plan.symbol].price)
+    : '';
   checkinNote.value = '';
 }
 
@@ -432,7 +489,7 @@ async function fillLatestPrice(plan) {
       checkinPrice.value = String(quote.price);
     } else {
       feedbackArea.value = 'list';
-      error.value = `暂未获取到 ${plan.symbol} 的最新收盘价，可手动填写。`;
+      error.value = `暂未获取到 ${plan.symbol} 的最新${isCnFund(plan.symbol) ? '净值' : '收盘价'}，可手动填写。`;
     }
   } finally {
     fetchingPrice.value = false;
@@ -459,7 +516,12 @@ function submitCheckin(plan) {
   }
   return mutate('list', async () => {
     const body = { amount: amt, note: checkinNote.value.trim() };
-    if (unitPrice !== undefined) body.unitPrice = unitPrice;
+    if (unitPrice !== undefined) {
+      body.unitPrice = unitPrice;
+    } else if (isCnFund(plan.symbol)) {
+      body.tradeTiming = checkinTiming.value;
+      body.navDate = computeExpectedNavDate(checkinTiming.value);
+    }
     const data = await request(`${endpoint}/${encodeURIComponent(plan.id)}/checkins`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -470,9 +532,64 @@ function submitCheckin(plan) {
     if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
     checkinPlanId.value = null;
     if (data.execution.shares > 0) refreshQuotesForPricedHoldings();
-    const sharesText = data.execution.shares ? `（折算 ${sharesFormat.format(data.execution.shares)} 份）` : '';
-    return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}${sharesText}。`;
+    if (data.execution.shares) {
+      return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}（折算 ${sharesFormat.format(data.execution.shares)} 份）。`;
+    }
+    if (data.execution.navDate) {
+      return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}，将于 ${data.execution.navDate} 净值公布后自动补录份额。`;
+    }
+    return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}。`;
   }, '无法记录打卡，请稍后重试。');
+}
+
+function startEditExecutionPrice(exec) {
+  editingExecId.value = exec.id;
+  editingExecPrice.value = exec.unitPrice ? String(exec.unitPrice) : '';
+}
+
+function submitEditExecutionPrice(exec) {
+  const parsedPrice = Number(String(editingExecPrice.value ?? '').trim());
+  if (!Number.isFinite(parsedPrice) || parsedPrice <= 0 || parsedPrice > 1_000_000) {
+    feedbackArea.value = 'checkins';
+    error.value = '请输入大于 0 的有效成交单价/净值。';
+    return;
+  }
+  return mutate('checkins', async () => {
+    const data = await request(`${endpoint}/checkins/${encodeURIComponent(exec.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unitPrice: parsedPrice }),
+    });
+    if (!data?.execution?.id) throw new Error();
+    executions.value = executions.value.map(row => row.id === data.execution.id ? data.execution : row);
+    if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
+    editingExecId.value = null;
+    refreshQuotesForPricedHoldings();
+    return `已更新 ${exec.symbol} 净值为 ${priceFormat.format(data.execution.unitPrice)}（折算 ${sharesFormat.format(data.execution.shares)} 份）。`;
+  }, '无法更新净值，请稍后重试。');
+}
+
+async function syncPendingNavsNow() {
+  if (syncingPendingNav.value || pending.value) return;
+  syncingPendingNav.value = true;
+  feedbackArea.value = 'checkins';
+  error.value = '';
+  status.value = '';
+  try {
+    const data = await request(`${endpoint}/checkins/sync-nav`, { method: 'POST' });
+    if (Array.isArray(data?.executions)) executions.value = data.executions;
+    if (Array.isArray(data?.executionSummary)) executionSummary.value = data.executionSummary;
+    if (data?.updated > 0) {
+      refreshQuotesForPricedHoldings();
+      status.value = `已自动补录 ${data.updated} 条确认净值。`;
+    } else {
+      status.value = '目标交易日净值暂未公布，系统将在净值公布后继续自动补录。';
+    }
+  } catch (cause) {
+    error.value = cause instanceof RequestError ? cause.message : '检查净值失败，请稍后重试。';
+  } finally {
+    syncingPendingNav.value = false;
+  }
 }
 
 function deleteExecution(exec) {
@@ -521,7 +638,7 @@ async function exportCheckinsCsv() {
         // Fallback to already-loaded records.
       }
     }
-    const header = ['打卡时间', '标的', '实投金额', '币种', '成交单价', '折算份额', '备注'];
+    const header = ['打卡时间', '标的', '实投金额', '币种', '计价日期', '成交单价', '折算份额', '备注'];
     const lines = [
       header.map(csvCell).join(','),
       ...rows.map(row => [
@@ -529,6 +646,7 @@ async function exportCheckinsCsv() {
         row.symbol,
         row.amount,
         row.currency,
+        row.navDate ?? '',
         row.unitPrice ?? '',
         row.shares ?? '',
         row.note ?? '',
@@ -661,12 +779,23 @@ onMounted(() => {
           </div>
           <form v-if="checkinPlanId === plan.id" class="plans-checkin-form" @submit.prevent="submitCheckin(plan)">
             <label>实投金额 ({{ plan.currency }}) <input v-model="checkinAmount" type="number" step="0.01" min="0.01" max="1000000" required></label>
+            <div v-if="isCnFund(plan.symbol)" class="plans-field">
+              <span class="plans-field-label">买入时段（国内基金按 15:00 区分确认净值日）</span>
+              <div class="plans-row" role="group" aria-label="买入时段">
+                <button type="button" class="btn" :aria-pressed="checkinTiming === 'before15'" @click="checkinTiming = 'before15'">15:00 前买入（当日净值）</button>
+                <button type="button" class="btn" :aria-pressed="checkinTiming === 'after15'" @click="checkinTiming = 'after15'">15:00 后买入（次交易日净值）</button>
+              </div>
+              <span class="sub">预计确认净值日：{{ computeExpectedNavDate(checkinTiming) }}。留空下方单价将由系统在净值公布后自动补录。</span>
+            </div>
             <div class="plans-field">
-              <label :for="`checkin-price-${plan.id}`">成交单价 / 净值（可选，用于计算均价与浮盈亏）</label>
+              <label :for="`checkin-price-${plan.id}`">成交单价 / 净值（可选{{ isCnFund(plan.symbol) ? '，当天买入建议留空等待自动补录' : '，用于计算均价与浮盈亏' }}）</label>
               <div class="plans-row">
                 <input :id="`checkin-price-${plan.id}`" v-model="checkinPrice" type="number" step="any" min="0.0001" max="1000000" placeholder="如：512.30 或 2.3427" style="flex:1;min-width:140px">
-                <button v-if="isQuoteFetchable(plan.symbol)" type="button" class="btn" :disabled="fetchingPrice || pending" @click="fillLatestPrice(plan)">{{ fetchingPrice ? '获取中…' : '取最新收盘价' }}</button>
+                <button v-if="isQuoteFetchable(plan.symbol)" type="button" class="btn" :disabled="fetchingPrice || pending" @click="fillLatestPrice(plan)">{{ fetchingPrice ? '获取中…' : isCnFund(plan.symbol) ? '取最新净值' : '取最新收盘价' }}</button>
               </div>
+              <span v-if="quotesBySymbol[plan.symbol]?.date" class="sub">
+                参考{{ isCnFund(plan.symbol) ? '单位净值' : '收盘价' }} {{ priceFormat.format(quotesBySymbol[plan.symbol].price) }}（{{ quotesBySymbol[plan.symbol].date }}）
+              </span>
               <span v-if="previewShares != null" class="sub">预计折算 {{ sharesFormat.format(previewShares) }} 份</span>
             </div>
             <label>备注（可选） <input v-model="checkinNote" type="text" maxlength="100" placeholder="如：回撤加仓 / 常规扣款"></label>
@@ -752,6 +881,9 @@ onMounted(() => {
         <div class="plans-checkins-head">
           <h2 id="checkins-title">实盘打卡记录</h2>
           <div class="plans-row">
+            <button v-if="pendingNavCount > 0" type="button" class="btn" :disabled="syncingPendingNav || pending" @click="syncPendingNavsNow">
+              {{ syncingPendingNav ? '检查中…' : `检查待补录净值 (${pendingNavCount})` }}
+            </button>
             <select v-if="checkinFilterOptions.length > 1" v-model="checkinFilter" aria-label="按计划筛选打卡记录" class="plans-filter-select">
               <option value="all">全部计划</option>
               <option v-for="[id, label] in checkinFilterOptions" :key="id" :value="id">{{ label }}</option>
@@ -759,14 +891,27 @@ onMounted(() => {
             <button type="button" class="btn" :disabled="exportingCsv" @click="exportCheckinsCsv">{{ exportingCsv ? '导出中…' : '导出 CSV' }}</button>
           </div>
         </div>
-        <article v-for="exec in displayedExecutions" :key="exec.id" class="plans-row" style="justify-content: space-between;">
-          <div>
-            <strong>{{ exec.symbol }}</strong> · {{ amountFormat.format(exec.amount) }} {{ exec.currency }}
-            <span v-if="exec.unitPrice" class="sub"> · 单价 {{ priceFormat.format(exec.unitPrice) }} · {{ sharesFormat.format(exec.shares) }} 份</span>
-            <span class="sub"> · {{ dateFormat.format(exec.executedAt) }}</span>
-            <span v-if="exec.note" class="sub"> · {{ exec.note }}</span>
+        <article v-for="exec in displayedExecutions" :key="exec.id" class="plans-exec-row">
+          <div class="plans-row" style="justify-content: space-between;">
+            <div>
+              <strong>{{ exec.symbol }}</strong> · {{ amountFormat.format(exec.amount) }} {{ exec.currency }}
+              <span v-if="exec.unitPrice" class="sub">
+                · 单价 {{ priceFormat.format(exec.unitPrice) }} · {{ sharesFormat.format(exec.shares) }} 份<template v-if="exec.navDate">（{{ exec.navDate }} 净值）</template>
+              </span>
+              <span v-else-if="exec.navDate" class="plans-badge">待自动补录 {{ exec.navDate }} 净值</span>
+              <span class="sub"> · {{ dateFormat.format(exec.executedAt) }}</span>
+              <span v-if="exec.note" class="sub"> · {{ exec.note }}</span>
+            </div>
+            <div class="plans-row">
+              <button type="button" class="btn" :disabled="pending" @click="startEditExecutionPrice(exec)">{{ exec.unitPrice ? '改净值' : '补录净值' }}</button>
+              <button type="button" class="btn" :disabled="pending" @click="deleteExecution(exec)">撤销</button>
+            </div>
           </div>
-          <button type="button" class="btn" :disabled="pending" @click="deleteExecution(exec)">撤销</button>
+          <form v-if="editingExecId === exec.id" class="plans-row plans-inline-edit" @submit.prevent="submitEditExecutionPrice(exec)">
+            <input v-model="editingExecPrice" type="number" step="any" min="0.0001" max="1000000" aria-label="补录成交单价或净值" placeholder="输入确认单价/净值" required>
+            <button type="submit" class="btn" :disabled="pending">保存</button>
+            <button type="button" class="btn" :disabled="pending" @click="editingExecId = null">取消</button>
+          </form>
         </article>
         <div v-if="filteredExecutions.length > visibleLimit || hasMoreExecutions" class="plans-row" style="margin-top: 12px;">
           <button type="button" class="btn" :disabled="pending" @click="showMoreExecutions">加载更多</button>
@@ -832,6 +977,22 @@ onMounted(() => {
   min-height: 32px;
 }
 .plans-badge { color: var(--text-secondary); font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
+.plans-field-label { font-size: 13px; }
+.plans-inline-edit { margin-top: 8px; }
+.plans-inline-edit input {
+  font: inherit;
+  background: var(--field);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 8px;
+  min-width: 140px;
+}
+.plans-checkin-form .btn[aria-pressed="true"] {
+  background: var(--text-primary);
+  color: var(--page);
+  border-color: var(--text-primary);
+}
 .plans-ledger-line { font-variant-numeric: tabular-nums; }
 .pnl-up { color: #28754f; }
 .pnl-down { color: #b64c45; }

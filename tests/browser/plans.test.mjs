@@ -591,3 +591,98 @@ test('Top100 cloud watchlist sync prompts login when unauthorized and merges + p
   await page.getByText('已同步云端（1 只自选）').waitFor();
   assert.deepEqual(cloudSymbols, ['NVDA']);
 }));
+
+test('domestic fund plans fetch latest NAV via Eastmoney proxy and compute P&L', () => withPage(async ({ page, origin, mockApi }) => {
+  const planId = '33333333-3333-4333-8333-333333333333';
+  const plans = [{ id: planId, symbol: '021000', amount: 200, currency: 'CNY', frequency: 'daily', day: 1, time: '14:30', active: true, nextAt: Date.parse('2026-12-03T06:30:00Z') }];
+  let executions = [];
+  let executionSummary = [];
+  mockApi(route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/plans' && req.method() === 'GET') {
+      return route.fulfill({ json: { plans, executions, executionSummary, barkConfigured: false } });
+    }
+    if (url.pathname === '/api/plans/fund-nav/021000' && req.method() === 'GET') {
+      return route.fulfill({ json: { code: '021000', price: 2.5, date: '2026-12-01', changePct: 1.2, source: 'eastmoney' } });
+    }
+    if (url.pathname === `/api/plans/${planId}/checkins` && req.method() === 'POST') {
+      const body = req.postDataJSON();
+      const shares = Math.round((body.amount / body.unitPrice) * 1e6) / 1e6;
+      const exec = { id: '44444444-4444-4444-8444-444444444444', planId, symbol: '021000', amount: body.amount, currency: 'CNY', unitPrice: body.unitPrice, shares, note: body.note || '', executedAt: Date.parse('2026-12-02T06:30:00Z') };
+      executions = [exec];
+      executionSummary = [{ planId, count: 1, totalAmount: body.amount, pricedCount: 1, pricedAmount: body.amount, totalShares: shares, avgCost: body.unitPrice }];
+      return route.fulfill({ status: 201, json: { execution: exec, executionSummary } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`${origin}/plans`);
+  const card = page.getByRole('article', { name: '021000' });
+  await card.getByRole('button', { name: '已买入打卡' }).click();
+  await card.getByRole('button', { name: '取最新净值' }).click();
+  await card.getByText('参考单位净值 2.50（2026-12-01）').waitFor();
+  await card.getByText('预计折算 80.00 份').waitFor();
+  await card.locator(`#checkin-price-${planId}`).fill('2');
+  await card.getByRole('button', { name: '确认打卡' }).click();
+  await card.getByText(/持仓均价 2\.00 CNY/).waitFor();
+  await card.getByText(/估算市值 250 CNY/).waitFor();
+  await card.getByText(/\+50 \(\+25\.00%\)/).waitFor();
+}));
+
+test('domestic fund check-in supports before/after 15:00 cutoff, pending auto-backfill, and manual price edit', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const planId = '55555555-5555-4555-8555-555555555555';
+  const execId = '66666666-6666-4666-8666-666666666666';
+  const plans = [{ id: planId, symbol: '021000', amount: 200, currency: 'CNY', frequency: 'daily', day: 1, time: '14:30', active: true, nextAt: Date.parse('2026-12-03T06:30:00Z') }];
+  let executions = [];
+  let executionSummary = [];
+  mockApi(route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/plans' && req.method() === 'GET') {
+      return route.fulfill({ json: { plans, executions, executionSummary, barkConfigured: false } });
+    }
+    if (url.pathname === '/api/plans/fund-nav/021000' && req.method() === 'GET') {
+      return route.fulfill({ json: { code: '021000', matched: true, price: 2.5, date: '2026-12-03', source: 'eastmoney' } });
+    }
+    if (url.pathname === `/api/plans/${planId}/checkins` && req.method() === 'POST') {
+      const body = req.postDataJSON();
+      const exec = { id: execId, planId, symbol: '021000', amount: body.amount, currency: 'CNY', unitPrice: null, shares: null, navDate: body.navDate, note: body.note || '', executedAt: Date.parse('2026-12-02T07:30:00Z') };
+      executions = [exec];
+      executionSummary = [{ planId, count: 1, totalAmount: body.amount, pricedCount: 0, pricedAmount: 0, totalShares: 0, avgCost: null }];
+      return route.fulfill({ status: 201, json: { execution: exec, executionSummary } });
+    }
+    if (url.pathname === '/api/plans/checkins/sync-nav' && req.method() === 'POST') {
+      executions = executions.map(r => ({ ...r, unitPrice: 2, shares: 100 }));
+      executionSummary = [{ planId, count: 1, totalAmount: 200, pricedCount: 1, pricedAmount: 200, totalShares: 100, avgCost: 2 }];
+      return route.fulfill({ json: { updated: 1, checked: 1, executions, executionSummary } });
+    }
+    if (url.pathname === `/api/plans/checkins/${execId}` && req.method() === 'PATCH') {
+      const { unitPrice } = req.postDataJSON();
+      const shares = Math.round((200 / unitPrice) * 1e6) / 1e6;
+      executions = executions.map(r => ({ ...r, unitPrice, shares }));
+      executionSummary = [{ planId, count: 1, totalAmount: 200, pricedCount: 1, pricedAmount: 200, totalShares: shares, avgCost: unitPrice }];
+      return route.fulfill({ json: { execution: executions[0], executionSummary } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`${origin}/plans`);
+  const card = page.getByRole('article', { name: '021000' });
+  await card.getByRole('button', { name: '已买入打卡' }).click();
+  await card.getByRole('button', { name: '15:00 后买入（次交易日净值）' }).click();
+  await card.getByRole('button', { name: '确认打卡' }).click();
+  const postReq = requests.find(r => r.method === 'POST' && r.path.endsWith('/checkins'));
+  assert.equal(postReq.body.tradeTiming, 'after15');
+  assert.match(postReq.body.navDate, /^\d{4}-\d{2}-\d{2}$/);
+  await page.getByText(/待自动补录 \d{4}-\d{2}-\d{2} 净值/).waitFor();
+
+  await page.getByRole('button', { name: '检查待补录净值 (1)' }).click();
+  await page.getByText('已自动补录 1 条确认净值。').waitFor();
+  await card.getByText(/持仓均价 2\.00 CNY/).waitFor();
+
+  await page.getByRole('button', { name: '改净值' }).click();
+  await page.getByLabel('补录成交单价或净值').fill('2.5');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await card.getByText(/持仓均价 2\.50 CNY/).waitFor();
+}));

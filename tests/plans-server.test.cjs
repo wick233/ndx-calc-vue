@@ -4,7 +4,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 
-function db(withPriceMigration = true, withWatchlistMigration = true) {
+function db(withPriceMigration = true, withWatchlistMigration = true, withNavDateMigration = withPriceMigration) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0001_plans.sql'), 'utf8'));
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0003_plan_executions.sql'), 'utf8'));
@@ -13,6 +13,9 @@ function db(withPriceMigration = true, withWatchlistMigration = true) {
   }
   if (withWatchlistMigration) {
     sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0005_watchlist.sql'), 'utf8'));
+  }
+  if (withNavDateMigration) {
+    sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0006_execution_nav_date.sql'), 'utf8'));
   }
   return { prepare(sql) { return { bind(...args) {
     const stmt = sqlite.prepare(sql);
@@ -203,4 +206,104 @@ test('Top100 watchlist syncs via authenticated D1 API and degrades gracefully wh
   assert.equal(unmigratedGet.status, 200);
   assert.deepEqual(await unmigratedGet.json(), { symbols: [], migrated: false });
   assert.equal((await handlePlans(request('/api/plans/watchlist', 'PUT', { symbols: ['AAPL'] }), unmigratedCfg, deps)).status, 503);
+});
+
+test('Fund NAV proxy validates code, requires auth, and parses Eastmoney latest NAV JSON', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const cfg = { ...env, PLANS_DB: db() };
+  assert.equal((await handlePlans(request('/api/plans/fund-nav/021000'), cfg)).status, 401);
+  const deps = {
+    authenticate: async () => true,
+    now: () => now,
+    fetcher: async (url, options) => {
+      assert.equal(url, 'https://api.fund.eastmoney.com/f10/lsjz?fundCode=021000&pageIndex=1&pageSize=1');
+      assert.equal(options.headers.Referer, 'https://fundf10.eastmoney.com/');
+      return Response.json({
+        Data: { LSJZList: [{ FSRQ: '2026-12-01', DWJZ: '2.1208', JZZZL: '1.60', SGZT: '限制大额申购' }] },
+        ErrCode: 0,
+      });
+    },
+  };
+  const okRes = await handlePlans(request('/api/plans/fund-nav/021000'), cfg, deps);
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(await okRes.json(), {
+    code: '021000',
+    matched: true,
+    price: 2.1208,
+    date: '2026-12-01',
+    changePct: 1.6,
+    purchaseStatus: '限制大额申购',
+    source: 'eastmoney',
+  });
+  const badCode = await handlePlans(request('/api/plans/fund-nav/QQQ'), cfg, deps);
+  assert.equal(badCode.status, 404);
+  const emptyUpstream = await handlePlans(request('/api/plans/fund-nav/021000'), cfg, {
+    ...deps,
+    fetcher: async () => Response.json({ Data: { LSJZList: [] } }),
+  });
+  assert.equal(emptyUpstream.status, 502);
+});
+
+test('Domestic fund 15:00 cutoff resolves navDate and auto-backfills via API, Cron, and manual PATCH', async () => {
+  const { resolveFundNavDate } = await import('../server/fund-nav.js');
+  const { handlePlans } = await import('../server/plans-api.js');
+  const { sendDuePlans } = await import('../server/plans-cron.js');
+
+  // Wed 2026-12-02 14:30 Beijing (06:30Z)
+  const wed1430 = Date.parse('2026-12-02T06:30:00Z');
+  assert.equal(resolveFundNavDate(wed1430, 'before15'), '2026-12-02');
+  assert.equal(resolveFundNavDate(wed1430, 'after15'), '2026-12-03');
+  // Fri 2026-12-04 16:00 Beijing (08:00Z) -> skips weekend to Monday 2026-12-07
+  assert.equal(resolveFundNavDate(Date.parse('2026-12-04T08:00:00Z'), 'after15'), '2026-12-07');
+  // Sat 2026-12-05 10:00 Beijing -> Monday 2026-12-07
+  assert.equal(resolveFundNavDate(Date.parse('2026-12-05T02:00:00Z'), 'before15'), '2026-12-07');
+
+  const cfg = { ...env, PLANS_DB: db() };
+  let currentNow = wed1430;
+  let eastmoneyRows = [
+    { FSRQ: '2026-12-02', DWJZ: '2.0000', JZZZL: '0.50' },
+    { FSRQ: '2026-12-01', DWJZ: '1.9900', JZZZL: '0.20' },
+  ];
+  const fetcher = async () => Response.json({ Data: { LSJZList: eastmoneyRows }, ErrCode: 0 });
+  const deps = { authenticate: async () => true, now: () => currentNow, fetcher };
+
+  const { plan: p } = await (await handlePlans(
+    request('/api/plans', 'POST', { symbol: '021000', amount: 200, currency: 'CNY', frequency: 'daily', day: 1, time: '14:30' }),
+    cfg,
+    deps,
+  )).json();
+
+  // Check in before 15:00 -> navDate 2026-12-02; after 15:00 -> navDate 2026-12-03
+  const cBefore = await (await handlePlans(request(`/api/plans/${p.id}/checkins`, 'POST', { amount: 200, tradeTiming: 'before15' }), cfg, deps)).json();
+  assert.equal(cBefore.execution.navDate, '2026-12-02');
+  assert.equal(cBefore.execution.unitPrice, null);
+
+  const cAfter = await (await handlePlans(request(`/api/plans/${p.id}/checkins`, 'POST', { amount: 200, tradeTiming: 'after15' }), cfg, deps)).json();
+  assert.equal(cAfter.execution.navDate, '2026-12-03');
+  assert.equal(cAfter.execution.unitPrice, null);
+
+  // Sync on 2026-12-02: only 2026-12-02 is published -> fills cBefore, leaves cAfter pending
+  const sync1 = await (await handlePlans(request('/api/plans/checkins/sync-nav', 'POST', {}), cfg, deps)).json();
+  assert.equal(sync1.updated, 1);
+  const byId1 = new Map(sync1.executions.map(r => [r.id, r]));
+  assert.equal(byId1.get(cBefore.execution.id).unitPrice, 2);
+  assert.equal(byId1.get(cBefore.execution.id).shares, 100);
+  assert.equal(byId1.get(cAfter.execution.id).unitPrice, null);
+
+  // Later on 2026-12-04 00:00Z, holiday skipped 2026-12-03 and published 2026-12-04 NAV=2.5 -> Cron fills cAfter with 2026-12-04!
+  eastmoneyRows = [{ FSRQ: '2026-12-04', DWJZ: '2.5000', JZZZL: '1.00' }, ...eastmoneyRows];
+  const cronRes = await sendDuePlans(cfg, Date.parse('2026-12-04T00:00:00Z'), async () => {}, fetcher);
+  assert.equal(cronRes.navBackfilled, 1);
+  currentNow = Date.parse('2026-12-04T00:00:00Z');
+  const listed = await (await handlePlans(request('/api/plans'), cfg, deps)).json();
+  const byId2 = new Map(listed.executions.map(r => [r.id, r]));
+  assert.equal(byId2.get(cAfter.execution.id).unitPrice, 2.5);
+  assert.equal(byId2.get(cAfter.execution.id).shares, 80);
+  assert.equal(byId2.get(cAfter.execution.id).navDate, '2026-12-04');
+
+  // Manual PATCH overrides unitPrice and recomputes shares + summary
+  const patched = await (await handlePlans(request(`/api/plans/checkins/${cAfter.execution.id}`, 'PATCH', { unitPrice: 4 }), cfg, deps)).json();
+  assert.equal(patched.execution.unitPrice, 4);
+  assert.equal(patched.execution.shares, 50);
+  assert.equal(patched.executionSummary[0].totalShares, 150);
 });

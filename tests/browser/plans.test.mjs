@@ -436,3 +436,19 @@ test('starts login via top-level navigation, shows denial, and clears private UI
   assert.equal(await page.getByLabel('标的代码').count(), 0);
   assert.deepEqual(requests.slice(-2), [{ method: 'POST', path: '/api/plans/logout', body: null }, { method: 'GET', path: '/api/plans', body: null }]);
 }));
+
+test('converts draft amount proportionally when switching frequency in plans', () => withPage(async ({ page, origin, mockApi }) => {
+  mockApi(route => route.fulfill({ json: { plans: [], barkConfigured: false } }));
+  await page.goto(origin);
+  await page.locator('#b_to_plan').click();
+  await page.waitForURL(`${origin}/plans`);
+  const amount = page.getByLabel('每次金额');
+  const frequency = page.getByLabel('频率');
+  await page.getByLabel('标的代码').waitFor();
+  const initialAmount = await amount.inputValue();
+  assert.equal(initialAmount, '4167');
+  await frequency.selectOption('weekly');
+  assert.equal(await amount.inputValue(), '961.62');
+  await frequency.selectOption('monthly');
+  assert.equal(await amount.inputValue(), '4167.02');
+}));

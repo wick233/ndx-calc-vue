@@ -142,6 +142,16 @@ function cancelEdit() {
   resetForm();
 }
 
+function changeFrequency() {
+  form.value.day = 1;
+  if (editing.value) return;
+  const amount = Number(form.value.amount.trim());
+  if (!Number.isFinite(amount) || amount <= 0) return;
+  const ratio = form.value.frequency === 'weekly' ? 12 / 52 : 52 / 12;
+  const converted = Math.round(amount * ratio * 100) / 100;
+  if (converted > 0) form.value.amount = String(converted);
+}
+
 function validationError(plan, rawAmount) {
   if (!/^[A-Z0-9.-]{1,15}$/.test(plan.symbol)) return '请输入 1–15 位标的代码，仅支持英文字母、数字、点和连字符。';
   if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(rawAmount) || !(plan.amount > 0 && plan.amount <= 1e8)) {
@@ -391,7 +401,7 @@ onMounted(() => {
               </div>
               <div class="plans-field">
                 <label for="plan-frequency">频率</label>
-                <select id="plan-frequency" v-model="form.frequency" @change="form.day = 1"><option value="monthly">每月</option><option value="weekly">每周</option></select>
+                <select id="plan-frequency" v-model="form.frequency" @change="changeFrequency"><option value="monthly">每月</option><option value="weekly">每周</option></select>
               </div>
               <div v-if="form.frequency === 'weekly'" class="plans-field">
                 <label for="plan-weekday">每周星期</label>

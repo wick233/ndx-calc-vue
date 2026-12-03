@@ -1,12 +1,17 @@
 <script setup>
 import { computed, onMounted, ref, shallowRef } from 'vue';
 import QuoteChart from './QuoteChart.vue';
-import { compareQqqFrequencies, qqqCloseHistory } from '../core/qqq-frequency.js';
+import { compareQqqFrequencies, qqqCloseHistory, shiftMonth } from '../core/qqq-frequency.js';
 import { useTheme } from '../core/theme.js';
 import { storePlanDraft } from '../data/market-plan.js';
 
 const { toggleLabel, toggleTheme } = useTheme();
 const presets = ['QQQ', 'SPY', 'VOO', 'NVDA', 'AAPL'];
+const rangePresets = [
+  { months: 12, label: '近 1 年' },
+  { months: 36, label: '近 3 年' },
+  { months: 0, label: '近 5 年（全部）' },
+];
 const symbol = ref('QQQ');
 const customSymbol = ref('');
 const labels = { daily: '每个交易日', weekly: '每周', monthly: '每月' };
@@ -23,6 +28,25 @@ const budget = ref(1000);
 const chartSeries = computed(() => result.value
   ? result.value.strategies.map(strategy => ({ name: labels[strategy.id], points: strategy.points }))
   : []);
+
+function startForMonths(months) {
+  if (!history.value) return '';
+  if (!months) return history.value.minMonth;
+  const candidate = shiftMonth(history.value.maxMonth, -(months - 1));
+  return candidate < history.value.minMonth ? history.value.minMonth : candidate;
+}
+
+function isRangeActive(months) {
+  if (!history.value) return false;
+  return end.value === history.value.maxMonth && start.value === startForMonths(months);
+}
+
+function applyRange(months) {
+  if (!history.value) return;
+  start.value = startForMonths(months);
+  end.value = history.value.maxMonth;
+  calculate();
+}
 
 function calculate() {
   formError.value = '';
@@ -112,7 +136,10 @@ onMounted(() => {
       <button class="btn" type="button" @click="load(symbol)">重新加载</button>
     </div>
     <form v-if="history" class="frequency-panel" @input="result = null; formError = ''" @submit.prevent="calculate">
-      <p id="frequency-coverage" class="note">可选月份 {{ history.minMonth }} 至 {{ history.maxMonth }}。日期按美国交易日，数据来自 Yahoo Finance。</p>
+      <p id="frequency-coverage" class="note">可选月份 {{ history.minMonth }} 至 {{ history.maxMonth }}（默认展示全部可用近 5 年日线）。日期按美国交易日，数据来自 Yahoo Finance。</p>
+      <div class="frequency-row" role="group" aria-label="快捷时间区间" style="margin-bottom: 12px;">
+        <button v-for="item in rangePresets" :key="item.months" class="btn" type="button" :aria-pressed="isRangeActive(item.months)" @click="applyRange(item.months)">{{ item.label }}</button>
+      </div>
       <div class="frequency-fields">
         <label>每月预算（美元）<input v-model="budget" type="number" min="0.01" max="1000000" step="0.01" required></label>
         <label>起始月份<input v-model="start" type="month" placeholder="YYYY-MM" :min="history.minMonth" :max="history.maxMonth" aria-describedby="frequency-coverage" required></label>

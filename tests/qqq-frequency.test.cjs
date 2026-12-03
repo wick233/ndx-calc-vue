@@ -36,10 +36,29 @@ test('rejects unverified edge months, an empty month, and invalid budgets', asyn
     assert.throws(() => compareQqqFrequencies(prices, { ...options, ...override }), RangeError);
   }
   assert.throws(() => compareQqqFrequencies(prices.filter(([date]) => !date.startsWith('2024-04')), options), RangeError);
-  const payload = { ticker: 'QQQ', interval: '1d', bars: prices.map(([date, close]) => [date, close, close, close, close, 1]) };
-  assert.deepEqual(qqqCloseHistory(payload).prices, prices);
+  const payload = {
+    ticker: 'QQQ',
+    interval: '1d',
+    // worker.js bar format: [date, open, close, low, high, volume]
+    bars: prices.map(([date, close]) => [date, close - 1, close, close - 2, close + 5, 1]),
+  };
+  const parsed = qqqCloseHistory(payload);
+  assert.deepEqual(parsed.prices, prices);
+  assert.equal(parsed.defaultStart, parsed.minMonth);
   assert.deepEqual(qqqCloseHistory({ ...payload, ticker: 'SPY' }, 'SPY').prices, prices);
   assert.throws(() => qqqCloseHistory({ ...payload, bars: [...payload.bars, payload.bars.at(-1)] }));
+
+  // Multi-year window defaults to full minMonth (5y) rather than clamping to 12 months
+  const multiYearBars = [
+    ['2021-12-31', 99, 100, 98, 105, 1],
+    ['2022-01-03', 100, 101, 99, 106, 1],
+    ['2026-11-30', 199, 200, 198, 205, 1],
+    ['2026-12-01', 200, 201, 199, 206, 1],
+  ];
+  const multiYear = qqqCloseHistory({ ticker: 'NVDA', interval: '1d', bars: multiYearBars }, 'NVDA');
+  assert.equal(multiYear.minMonth, '2022-01');
+  assert.equal(multiYear.maxMonth, '2026-11');
+  assert.equal(multiYear.defaultStart, '2022-01');
 
   const result = compareQqqFrequencies(prices, { start: '2024-03', end: '2024-04', budget: 120 });
   assert.equal(result.strategies[0].points.length, 8);

@@ -1,6 +1,6 @@
 const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-function shiftMonth(month, offset) {
+export function shiftMonth(month, offset) {
   const date = new Date(`${month}-01T00:00:00Z`);
   date.setUTCMonth(date.getUTCMonth() + offset);
   return date.toISOString().slice(0, 7);
@@ -11,7 +11,7 @@ export function qqqCloseHistory(payload, expectedTicker = 'QQQ') {
     throw new Error(`${expectedTicker} 日线格式无效。`);
   }
   let previous = '';
-  const prices = payload.bars.map(([date, , , , close]) => {
+  const prices = payload.bars.map(([date, , close]) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date <= previous || !Number.isFinite(close) || close <= 0) {
       throw new Error(`${expectedTicker} 日线有缺失或格式错误。`);
     }
@@ -21,7 +21,7 @@ export function qqqCloseHistory(payload, expectedTicker = 'QQQ') {
   const minMonth = shiftMonth(prices[0][0].slice(0, 7), 1);
   const maxMonth = shiftMonth(prices.at(-1)[0].slice(0, 7), -1);
   if (minMonth > maxMonth) throw new Error(`${expectedTicker} 日线尚未覆盖一个可用的完整月份。`);
-  return { prices, minMonth, maxMonth, defaultStart: [minMonth, shiftMonth(maxMonth, -11)].sort().at(-1) };
+  return { prices, minMonth, maxMonth, defaultStart: minMonth };
 }
 
 function weekStart(date) {

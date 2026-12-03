@@ -86,7 +86,11 @@ h1 { font-size: 22px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
   border-radius: 8px; padding: 6px 12px; cursor: pointer;
   transition: color 150ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
 }
-.btn:hover { color: var(--text-primary); }
+.btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 6%, var(--surface-1));
+  border-color: color-mix(in srgb, var(--text-primary) 26%, var(--border));
+}
 .btn:active { transform: scale(0.97); }
 .btn[aria-pressed="true"] { color: var(--text-primary); font-weight: 600; }
 .btn-danger { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 35%, var(--border)); }
@@ -234,6 +238,9 @@ svg { display: block; overflow: hidden; touch-action: pan-y; }
 .seg.seg-full { display: flex; width: 100%; }
 .seg.seg-full .btn { flex: 1; padding: 6px 8px; font-size: 12px; text-align: center; }
 .seg .btn { border: none; background: transparent; padding: 5px 13px; border-radius: 7px; }
+.seg .btn:hover:not(:disabled):not([aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
 .seg .btn[aria-pressed="true"] { background: var(--surface-1); color: var(--text-primary);
        font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.07); }
 .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin-top: 12px; }

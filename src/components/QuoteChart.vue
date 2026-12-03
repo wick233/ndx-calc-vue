@@ -111,7 +111,7 @@ watch(() => props.series, clearSelection);
 <template>
   <figure ref="frame" class="price-chart">
     <div class="chart-readout">
-      <span v-if="snapshot">{{ fullDate(snapshot.time) }}<template v-for="point in snapshot.points" :key="point.name"> · {{ point.name }} {{ valueText(point.value) }}</template></span>
+      <span v-if="snapshot">{{ fullDate(snapshot.time) }}<template v-for="point in snapshot.points" :key="point.name"> · <i v-if="series.length > 1" class="chart-dot" :style="{ backgroundColor: point.color }" aria-hidden="true"></i>{{ point.name }} {{ valueText(point.value) }}</template></span>
       <span v-else>{{ fullDate(dates[0]) }}<template v-if="dates.length > 1"> 至 {{ fullDate(dates.at(-1)) }}</template></span>
     </div>
     <svg :viewBox="`0 0 ${width} ${height}`" role="img" :aria-label="label" tabindex="0"
@@ -149,8 +149,8 @@ watch(() => props.series, clearSelection);
         </g>
       </g>
     </svg>
-    <figcaption v-if="percent" class="chart-legend">
-      <span v-for="(line, i) in series" :key="line.name"><i :style="{ backgroundColor: colors[i] }" aria-hidden="true"></i>{{ line.name }} {{ valueText(line.points.at(-1).value) }}</span>
+    <figcaption v-if="percent || series.length > 1" class="chart-legend">
+      <span v-for="(line, i) in series" :key="line.name"><i class="chart-dot" :style="{ backgroundColor: colors[i] }" aria-hidden="true"></i>{{ line.name }} {{ valueText(line.points.at(-1).value) }}</span>
     </figcaption>
   </figure>
 </template>
@@ -167,6 +167,6 @@ line { stroke: var(--border); }
 .chart-axis-badge rect { fill: var(--text-primary); }
 .chart-axis-badge text { fill: var(--surface-1); font-weight: 600; }
 polyline { fill: none; stroke-width: 2; stroke-linejoin: round; }
-.chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-.chart-legend i { display: inline-block; width: .65em; height: .65em; margin-inline-end: .4em; border-radius: 50%; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
+.chart-dot { display: inline-block; width: .65em; height: .65em; margin-inline-end: .4em; border-radius: 50%; vertical-align: -0.05em; }
 </style>

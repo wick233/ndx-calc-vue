@@ -204,6 +204,10 @@ test('end-to-end integration across real D1, Cron, 5y frequency, cloud watchlist
     await page.getByRole('heading', { name: 'NVDA 定投频率对比' }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
     await page.getByRole('heading', { name: '回测结果' }).waitFor();
+    const legend = page.locator('.chart-legend');
+    await legend.getByText(/每个交易日/).waitFor();
+    await legend.getByText(/每周/).waitFor();
+    await legend.getByText(/每月/).waitFor();
     assert.equal(await page.getByLabel('起始月份').inputValue(), '2021-12');
     assert.equal(await page.getByLabel('结束月份').inputValue(), '2026-11');
     await page.getByRole('button', { name: '本月' }).click();

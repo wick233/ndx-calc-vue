@@ -1,6 +1,6 @@
 # 纳指定投计算器 · Vue 版
 
-此目录是原静态项目的独立迁移副本。公开计算器仍是 Vue 3 + Vite 静态站点。可选的「我的定投」使用 GitHub 登录、Cloudflare D1 和一个独立的定时 Worker，不需要 Zero Trust。
+此目录是原静态项目的独立迁移副本。公开计算器仍是 Vue 3 + Vite 静态站点，支持 PWA 添加到手机主屏幕及离线计算。可选的「我的定投」使用 GitHub 登录、Cloudflare D1 和一个独立的定时 Worker，不需要 Zero Trust。
 
 ## 本地运行
 
@@ -23,20 +23,64 @@ npm run preview
 
 ## 代码结构
 
-- `src/App.vue` 和 `src/components/`：页面与界面组件。
-- `src/components/QuoteChart.vue`：公开行情和 Top100 共用的历史走势图组件。
-- `src/calculator.js`：仍在使用的旧交互控制器，以及预测与 SVG 图表逻辑。
-- `src/core/`：可独立测试的历史回测、组合及日期计算。
+- `src/App.vue` 和 `src/components/`：页面与界面组件（计算器、公开行情、Top100、定投频率对比、定投提醒；五页共享顶栏导航与深浅色主题切换）。
+- `src/components/QuoteChart.vue`：公开行情、Top100 和定投频率对比共用的历史走势图组件（多曲线自动展示颜色图例与悬停色标）。
+- `src/calculator.js`：仍在使用的旧交互控制器，以及预测、回撤加仓对照与 SVG 图表逻辑。
+- `src/core/`：可独立测试的历史回测、组合、日期、频率对比、个股风险指标及主题切换模块。
 - `src/data/fallback.js`：纳指与标普回测备用快照。
-- `public/*-data.js`：纳指、标普、QQQ 和汇率快照，构建时原样复制到 `dist/`。
+- `public/*-data.js`、`public/manifest.webmanifest`、`public/sw.js`：纳指、标普、QQQ 和汇率快照，以及 PWA 清单与离线缓存脚本（仅缓存静态资源与历史快照，不缓存 `/api/*`）。
+- `server/` 与 `migrations/`：定投计划鉴权与接口、国内基金净值自动补录、Bark / Webhook 通知、定时 Worker 及 Top100 行情代理；D1 迁移位于 `migrations/`（`0001`–`0006`）和 `migrations/top100/`。
 
-## QQQ 定投频率对比
+## 定投频率对比（`/qqq-frequency`）
 
-首页计算器支持按月、按周或按交易日输入每次定投金额。每周按一年 52 周、每日按一年 252 个交易日折算，预测和历史回测统一使用等效月投入。切换频率时会自动换算金额并保留到分，分段金额仍按月填写。
+首页计算器支持按月、按周或按交易日输入每次定投金额。每周按一年 52 周、每日按一年 252 个交易日折算，预测和历史回测统一使用等效月投入。切换频率时会自动换算金额并保留到分，分段金额仍按月填写；也可一键按当前参数带入 `/plans` 创建定投提醒。首页历史回测除止盈对照外，还支持「回撤加仓对照」。
 
-在行情页进入 `/qqq-frequency`，选择起止月份和每月美元预算，比较每个交易日、每周首个交易日与每月首个交易日买入 QQQ 的平均成本、期末市值和盈亏。各方案在每月首个交易日收到同一笔预算，再按该月买入次数均分，跨月的一周只买一次。
+在顶栏、行情页或 Top100 个股详情页进入 `/qqq-frequency`（支持 URL 参数 `?symbol=AAPL` 切换任意美股/ETF 并保留刷新状态），选择快捷区间（**本月、近 3 月、近半年、近 1 年、近 3 年、近 5 年**）或自定义起止月份与每月美元预算，比较每个交易日、每周首个交易日与每月首个交易日买入的平均成本、期末市值、盈亏与多曲线走势图，并可一键带入 `/plans` 设为定投提醒。各方案在每月首个交易日收到同一笔预算，再按该月买入次数均分，跨月的一周只买一次。
 
-页面复用 Top100 行情接口获取 Yahoo Finance 最近五年的 QQQ 日线，保守排除数据窗口首尾月份，默认选最近可用的 12 个月。回测按收盘价成交并允许碎股，按结束月份最后一个交易日的收盘价估值。分红、交易费用、税、汇率和闲置现金利息均未计入。
+页面复用 Top100 行情接口获取 Yahoo Finance 最近五年的日线收盘价，默认展示全部可用近 5 年完整月份；点击「本月」或将结束月份选到当月时，按截至最新可用交易日的已发生买入日均分本月预算。回测按收盘价成交并允许碎股，按结束区间最后一个交易日的收盘价估值。分红、交易费用、税、汇率和闲置现金利息均未计入。
+
+## AI 一键部署提示词
+
+如果你使用 Claude Code、Cursor、Codex 等 AI 编程助手，可以直接复制下面整段提示词发给它，让它结合当前仓库自动完成 Cloudflare 首次部署或版本升级：
+
+```text
+请帮我把当前仓库部署（或升级）到 Cloudflare。请严格按照仓库 README.md 的架构和安全规范执行，不要把任何密钥或本地配置文件（如 wrangler.*.local.jsonc）提交到 Git，也不要把密钥写入前端代码。
+
+请按以下步骤推进：
+
+1. 检查本地环境与构建
+   - 确认 Node.js（推荐 24）、依赖安装、运行 `npm test` 和 `npm run build` 均通过。
+   - 运行 `npx wrangler whoami` 检查 Cloudflare 登录状态；如未登录，提示我执行 `npx wrangler login --device` 并在我完成后继续。
+
+2. 一次性向我确认部署所需信息（若为已有环境升级，先检查现有配置再只问缺失项）
+   - 本次是「首次全新部署」还是「已有线上环境升级」？
+   - 正式访问域名（自定义域名如 https://example.com，或 pages.dev 域名，不带路径后缀）。
+   - 是否启用「我的定投」（/plans）：如需启用，请向我索取 GitHub OAuth App 的 Client ID、Client Secret 以及允许登录的纯数字 GitHub User ID（并提醒我在 GitHub OAuth App 把 Homepage URL 填为正式域名、Authorization callback URL 填为 `<正式域名>/api/plans/callback`）。
+   - 是否配置通知渠道：Bark 设备 Key（`BARK_DEVICE_KEY`）、可选自建 Bark 地址（`BARK_PUSH_URL`）和/或飞书/钉钉/自定义 Webhook 地址（`WEBHOOK_URL`）。
+   - 是否启用 Top100 行情 D1 缓存（`TOP100_DB`）。
+
+3. 初始化并迁移两个独立的 D1 数据库（严禁混用同一个库）
+   - 定投库 `ndx-calc-plans`：创建或复用已有数据库，基于 `wrangler.plans.example.jsonc` 生成本地 `wrangler.plans.local.jsonc`（填入实际 database_id），执行远程迁移：
+     `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`
+     确保 `migrations/0001_plans.sql` 至 `0006_execution_nav_date.sql` 全部应用。
+   - Top100 缓存库 `ndx-calc-top100-cache`（如启用）：创建或复用独立数据库，基于 `wrangler.top100.example.jsonc` 生成本地 `wrangler.top100.local.jsonc`，执行：
+     `npx wrangler d1 execute ndx-calc-top100-cache --remote --file migrations/top100/0001_cache.sql --config wrangler.top100.local.jsonc`
+
+4. 部署 Cloudflare Pages 与定时提醒 Worker
+   - 确认 Cloudflare Pages 项目已通过 Git 集成构建（构建命令 `npm run build`，输出目录 `dist`，环境变量 `NODE_VERSION=24`），并绑定 D1 `PLANS_DB` -> `ndx-calc-plans`、`TOP100_DB` -> `ndx-calc-top100-cache`。
+   - 列出或帮我配置 Pages Production 环境变量与 Secret：`PLANS_ORIGIN`、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`、`GITHUB_CLIENT_SECRET`，以及已选通知变量（`BARK_DEVICE_KEY` / `BARK_PUSH_URL` / `WEBHOOK_URL`）。
+   - 如启用定投提醒或国内基金后台自动补录净值，部署独立定时 Worker：
+     `npx wrangler deploy --config wrangler.plans.local.jsonc --keep-vars`
+     并通过 `npx wrangler secret put ... --config wrangler.plans.local.jsonc` 将 `BARK_DEVICE_KEY` / `WEBHOOK_URL` 同步写入 Worker（若未提供则跳过）。
+
+5. 线上自动验收与安全复核
+   - 请求正式域名验证以下状态：
+     - `/` 返回 200
+     - `/manifest.webmanifest` 和 `/sw.js` 返回 200
+     - `/api/plans` 未登录时返回 401（fail closed）
+     - `/api/top100/indices` 和 `/api/top100/stock/QQQ?range=5y&interval=1d` 返回 200
+   - 运行 `git status` 确认没有未忽略的密钥文件或本地配置文件会被误提交，最后给我一份简洁的部署结果清单和待手工完成项（如有）。
+```
 
 ## Cloudflare Pages
 
@@ -59,11 +103,15 @@ npm run preview
 使用 GitHub OAuth 登录即可跳过 Cloudflare Zero Trust 的开通流程。
 
 1. 在 GitHub 的 [OAuth Apps](https://github.com/settings/developers) 页面新建 OAuth App。以 `https://q.131133.xyz` 为例，Homepage URL 填该地址，Authorization callback URL 填 `https://q.131133.xyz/api/plans/callback`。也可以使用项目的 `pages.dev` 域名，确保这两个地址和 `PLANS_ORIGIN` 使用同一个正式域名。GitHub OAuth App 无需开启 Device Flow，也不用申请个人访问令牌。
-2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`，Location 可选 **Automatic**。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID。该本地文件已被 Git 忽略。在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`，确认 `0001_plans.sql` 和 `0002_plans_sessions.sql` 都已应用。已有数据库也需应用尚未执行的迁移。
+2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`，Location 可选 **Automatic**。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID。该本地文件已被 Git 忽略。在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`，确认 `0001_plans.sql` 至 `0006_execution_nav_date.sql` 都已应用（依次对应计划表、登录会话、打卡记录、单价/份额、Top100 云端自选表及国内基金待补录净值日）。已有数据库升级时也需执行该命令应用新增迁移。
 3. 在 Pages 项目 **Settings → Production → Bindings** 添加 D1 database，绑定名为 `PLANS_DB`，数据库选 `ndx-calc-plans`。在同一个 **Production** 环境的 **Variables and Secrets** 添加 `PLANS_ORIGIN`（例如 `https://q.131133.xyz`，不带 `/plans`）、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`（如 `wick233` 的 `137083610`，只填数字），以及类型为 **Secret** 的 `GITHUB_CLIENT_SECRET`。保存后在 **Deployments** 对最新的 **Production / main** 部署选择 **Retry deployment**，等新部署成功。建议将 Functions 配置为 fail closed。
 4. 用未登录窗口打开正式域名的 `/api/plans`，预期返回 HTTP `401` 和「请先登录」。再访问 `/plans`，点击「用 GitHub 登录」，确认指定账号可以访问计划，其他账号和预览域名无法读取数据。退出会撤销当前会话，未主动退出的会话七天后失效。
 
-登录后可以新建、查看、编辑、暂停、恢复和删除计划。暂停会保留计划供以后恢复。确认删除会永久移除该计划，取消后续提醒。
+登录后可使用以下功能：
+
+- **计划管理与总览**：新建、查看、编辑、暂停、恢复和删除计划；支持「每月 / 每周 / 每个交易日」三种频率（新建和编辑时切换频率均按 `12 / 52 / 252` 等比换算金额）；顶部汇总启用计划数、按币种折算的等效月定投预算与累计实投。
+- **实盘打卡账本**：记录每次实际投入金额、可选成交单价/净值（美股/ETF 可一键拉取最新收盘价，国内 6 位基金代码可通过鉴权代理拉取东方财富最新单位净值）与备注；按 SQL 全量聚合计算持仓均价、累计份额、估算市值与浮动盈亏，并支持按计划筛选、分页加载、手动补录/修改净值与导出 CSV。
+- **国内场外基金 15:00 截点与自动补录净值**：6 位国内基金打卡时可选择「15:00 前买入（按当日净值）」或「15:00 后买入（顺延次交易日净值）」；当天净值尚未公布时直接留空单价提交，系统会记录预计确认净值日，在东方财富公布对应（或节假日顺延后的首个）交易日确认净值后，通过打开页面自动检查、定时 Worker 每 30 分钟后台巡检或手动点击「检查待补录净值」自动补全单价与份额。
 
 ### 部署排错
 
@@ -76,21 +124,22 @@ npm run preview
 | `/api/plans` 返回 `503`「定投服务尚未配置」 | 检查生产环境的 D1 绑定和四项 GitHub 登录变量。设置已保存也要触发新的 **Production** 部署。先看到 `401`，再刷新 `/plans` 检查登录按钮。 |
 | `/api/plans` 返回 `403`「请使用定投服务的正式域名」 | 从 `PLANS_ORIGIN` 对应的域名访问。切换正式域名时同步更新 OAuth App 的 Homepage URL、回调地址和 `PLANS_ORIGIN`，然后重新部署。 |
 
-### 配置 Bark 通知
+### 配置 Bark / Webhook 通知
 
-同一组配置要填到 Pages 项目和独立的定时 Worker 中。官方 Bark 默认使用 `https://api.day.app/push`。
+同一组配置要填到 Pages 项目和独立的定时 Worker 中。Bark 与 Webhook 可任选其一或同时启用；官方 Bark 默认使用 `https://api.day.app/push`。
 
 | 配置项 | 类型 | 值 |
 | --- | --- | --- |
 | `BARK_DEVICE_KEY` | Secret | Bark App 当前服务器对应的设备 Key，只填 Key 本身。 |
 | `BARK_PUSH_URL` | 普通变量 | 自建 Bark 填 Cloudflare 可直接访问的 HTTPS `/push` 接口，例如 `https://bark.example.com/push`。地址不带设备 Key 或查询参数，接口不应重定向。官方服务可留空。 |
+| `WEBHOOK_URL` | Secret | 飞书、钉钉或自定义 HTTPS Webhook 回调地址（不带内嵌凭据、不重定向），以 JSON 发送标题与正文文本。 |
 
-1. **测试通知**。在 Pages 项目 **Settings → Production → Variables and Secrets** 保存配置并重新部署。登录 `/plans` 后点「发送 Bark 测试通知」，检查手机是否收到。
-2. **到点提醒**。在仓库根目录执行 `npx wrangler deploy --config wrangler.plans.local.jsonc --keep-vars`，单独部署 `ndx-calc-reminders`。配置文件绑定同一个 D1，并自动添加每分钟执行的 Cron Trigger（`* * * * *`）。Worker 无需公开路由。
-3. 在 `ndx-calc-reminders` 的 **Settings → Variables and Secrets** 添加上表中的 Bark 配置。也可以用 `npx wrangler secret put BARK_DEVICE_KEY --config wrangler.plans.local.jsonc` 交互式录入 Key。自建 Bark 的 URL 若存于控制台，后续用 `--keep-vars` 部署可保留该变量。
-4. 在 Worker 的 **Settings → Triggers** 确认每分钟触发一次。新建一条短期内到期的计划，以下次提醒时间为准，验证手机收到推送并刷新计划确认下次提醒已更新。
+1. **测试通知**。在 Pages 项目 **Settings → Production → Variables and Secrets** 保存配置并重新部署。登录 `/plans` 后点「发送测试通知」（或「发送 Bark 测试通知」），检查手机或群机器人是否收到。
+2. **到点提醒与后台净值补录**。在仓库根目录执行 `npx wrangler deploy --config wrangler.plans.local.jsonc --keep-vars`，单独部署 `ndx-calc-reminders`。配置文件绑定同一个 D1，并自动添加每分钟执行的 Cron Trigger（`* * * * *`）。Worker 无需公开路由；除到点推送外，还会每 30 分钟自动巡检并补录已公布净值的国内基金待确认打卡记录。
+3. 在 `ndx-calc-reminders` 的 **Settings → Variables and Secrets** 添加上表中的 Bark / Webhook 配置。也可以用 `npx wrangler secret put BARK_DEVICE_KEY --config wrangler.plans.local.jsonc` 或 `WEBHOOK_URL` 交互式录入。自建 Bark 的 URL 若存于控制台，后续用 `--keep-vars` 部署可保留该变量。
+4. 在 Worker 的 **Settings → Triggers** 确认每分钟触发一次。新建一条短期内到期的计划，以下次提醒时间为准，验证收到推送并刷新计划确认下次提醒已更新。
 
-提醒采用北京时间，默认每月，可改每周；一个月没有指定日期时取该月末，遇休市再顺延。提醒时间不等同于美国开盘时间。通知只提醒手动买入，不连接券商。定时重试可能在推送已被接收但服务器没收到确认时重复发送；支持通知 ID 的 Bark 版本可以合并同一次提醒。不要把 Bark Key 放进 Vue 环境变量、Git 或聊天。
+提醒采用北京时间，支持每月、每周和每个交易日；一个月没有指定日期时取该月末，遇周末或美股休市日自动顺延。提醒时间不等同于美国开盘时间。通知只提醒手动买入，不连接券商。定时重试可能在推送已被接收但服务器没收到确认时重复发送；支持通知 ID 的 Bark 版本可以合并同一次提醒。不要把 Bark Key 或 Webhook URL 放进 Vue 环境变量、Git 或聊天。
 
 ## 公开行情
 
@@ -108,9 +157,11 @@ npm run preview
 
 ## Top100 公司行情
 
-访问 `/top100` 查看 Top100、标普 500、纳指 100 公司列表、个股历史走势、涨跌榜、多股对比和公司简介。Top100 API 使用独立 `/api/top100/*` 前缀，和 `/api/plans/*` 分离。顶部可在计算器、行情搜索和定投提醒间切换。
+访问 `/top100` 查看 Top100、标普 500、纳指 100 公司列表、个股历史走势、涨跌榜、多股对比、自选股和公司简介。Top100 API 使用独立 `/api/top100/*` 前缀，和 `/api/plans/*` 分离。顶部可在计算器、行情搜索、频率对比和定投提醒间切换。
 
-个股走势图的纵轴显示美元收盘价，横轴根据屏幕宽度显示多个交易日刻度，支持鼠标、触屏和键盘查看读数。多股对比使用同一条百分比纵轴，标出 0% 参考线，并以各股在所选区间内的首个可用收盘价为基准。
+个股详情基于所选区间日线展示区间表现、市值、区间最高/最低价、距区间高点回撤、区间最大回撤与年化波动率，并支持一键跳转「测该股定投频率」（`/qqq-frequency?symbol=XXX`）或「设为定投提醒」（`/plans?symbol=XXX`）。个股走势图的纵轴显示美元收盘价，横轴根据屏幕宽度显示多个交易日刻度，支持鼠标、触屏和键盘查看读数。多股对比使用同一条百分比纵轴，标出 0% 参考线，以各股在所选区间内的首个可用收盘价为基准，并在图表下方列出各股区间涨跌、距高点回撤、最大回撤与年化波动率对照表。
+
+自选股默认保存在本机 `localStorage`，支持「仅看自选」筛选和一键对比自选股；已登录「我的定投」的用户可在左侧栏点击「云同步」，将自选股双向合并并持久化到 `PLANS_DB` 的 `top100_watchlist` 表中，实现跨设备同步（未主动开启云同步时不会发起 `/api/plans/*` 请求）。
 
 此模块整合自同一维护者的 [Top100-cloudflare](https://github.com/wick233/Top100-cloudflare)（集成时本地检查的提交 `903d226e73f79bc2c6de3c5805ee85269cf51ef1`）；具体功能和上游数据依赖以该仓库说明为准。
 

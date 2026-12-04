@@ -1,5 +1,5 @@
 import { absIndexOf, ymLabel, endAbs } from './core/calendar.js';
-import { fxApply, buildMixData, runBacktest, btPath, btMixPath } from './core/backtest.js';
+import { fxApply, buildMixData, runBacktest, btPath, btMixPath, backtestSpecificStart } from './core/backtest.js';
 import { NDX_START, NDX_END, NDX_CLOSE, SPX_START, SPX_END, SPX_CLOSE } from './data/fallback.js';
 import { storePlanDraft } from './data/market-plan.js';
 
@@ -503,6 +503,9 @@ export function mountCalculator() {
     var pts = d.pts;
     var top = 0;
     pts.forEach(function (p) { top = Math.max(top, p.val, p.prin); });
+    if (lockedPlanA && lockedPlanA.pts) {
+      lockedPlanA.pts.forEach(function (p) { if (p.y <= d.yrs) top = Math.max(top, p.val); });
+    }
     var ticks = niceTicks(top || 1), ymax = ticks[ticks.length - 1] || 1;
 
     var X = function (y) { return M.l + (d.yrs ? y / d.yrs * iw : 0); };
@@ -569,6 +572,16 @@ export function mountCalculator() {
     // 市值线（主线，2px）
     svg.appendChild(mk("path", { d: valLine, fill: "none", stroke: "var(--series-2)",
       "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+
+    // 对照方案 A 虚线（锁定后叠加显示）
+    if (lockedPlanA && lockedPlanA.pts && lockedPlanA.pts.length) {
+      var aPts = lockedPlanA.pts.filter(function (p) { return p.y <= d.yrs; });
+      if (aPts.length >= 2) {
+        var aLine = aPts.map(function (p, i) { return (i ? "L" : "M") + X(p.y) + " " + Y(p.val); }).join(" ");
+        svg.appendChild(mk("path", { d: aLine, fill: "none", stroke: "var(--scenario-best)",
+          "stroke-width": 2, "stroke-dasharray": "6 4", "stroke-linejoin": "round" }));
+      }
+    }
 
     // 端点直接标注（仅端点）。两条线可能重合，标签要先拉开间距，
     // 再把这一对作为整体平移进绘图区——先夹取会把刚拉开的间距又压回去
@@ -1543,6 +1556,7 @@ export function mountCalculator() {
       "，最惨 " + yuan(bt.worst.val) + "；" + bt.beatPct.toFixed(0) + "% 的历史窗口超过了上面这个数。详见下方历史回测。";
     if (stickyHist) stickyHist.textContent = "· 历史中位 " + yuan(bt.med) + "（最惨 " + yuan(bt.worst.val) + "）";
     drawBtChart(d, bt, data);
+    drawReplay(d, key, data);
     note.textContent = "把上方整套方案（本金、分段/递增、停投、费率）原样放进 " + data.start + " 以来的" + prof.full +
       "（数据至 " + data.end +
       (key === "mix" ? "，使用共同月份、" + rebalTxt() : key === "qqq" ? "，数据更新于 " + data.updated :
@@ -1632,6 +1646,200 @@ export function mountCalculator() {
       });
     });
   }
+  /* ---------------- A/B 方案锁定对比 ---------------- */
+  var lockedPlanA = null;
+  var lockABtn = document.getElementById("b_lock_a"),
+      clearABtn = document.getElementById("b_clear_a"),
+      abCompareCard = document.getElementById("ab_compare"),
+      abMeta = document.getElementById("ab_meta"),
+      abGrid = document.getElementById("ab_grid"),
+      legPlanA = document.getElementById("leg_plan_a");
+
+  function describePlan(d) {
+    return "本金 " + yuan(d.lump) + " · 月投 " + formatContribution(d.mon) + " 元 · " + d.yrs + " 年 · 预期 " +
+      readVal("rate").toFixed(1) + "% · 费率 " + readVal("fee").toFixed(2) + "%";
+  }
+  function snapshotPlan(d) {
+    var last = d.pts[d.pts.length - 1];
+    return {
+      label: describePlan(d),
+      yrs: d.yrs,
+      finalVal: last.val,
+      prin: last.prin,
+      gain: last.val - last.prin,
+      realVal: last.val / Math.pow(1 + d.infl / 100, d.yrs),
+      pts: d.pts.map(function (p) { return { y: p.y, val: p.val }; }),
+    };
+  }
+  function drawPlanACompare(d) {
+    if (!abCompareCard || !abGrid) return;
+    if (!lockedPlanA) {
+      abCompareCard.classList.add("hidden");
+      if (clearABtn) clearABtn.classList.add("hidden");
+      if (legPlanA) legPlanA.classList.add("hidden");
+      if (lockABtn) lockABtn.textContent = "锁定为对照方案 A";
+      return;
+    }
+    abCompareCard.classList.remove("hidden");
+    if (clearABtn) clearABtn.classList.remove("hidden");
+    if (legPlanA) legPlanA.classList.remove("hidden");
+    if (lockABtn) lockABtn.textContent = "更新对照方案 A";
+    var cur = snapshotPlan(d);
+    if (abMeta) abMeta.textContent = "方案 A（已锁定）：" + lockedPlanA.label + " ｜ 当前方案 B：" + cur.label;
+    function diffCell(title, bVal, aVal, showPct) {
+      var diff = bVal - aVal;
+      var cls = diff > 0.5 ? "up" : diff < -0.5 ? "down" : "";
+      var sign = diff >= 0 ? "＋" : "−";
+      var pctText = showPct && aVal > 0 ? "（" + sign + (Math.abs(diff) / aVal * 100).toFixed(1) + "%）" : "";
+      return '<div class="dd-item"><div class="k">' + title + '</div><div class="v ' + cls + '">' +
+        (Math.abs(diff) < 1 ? "持平" : sign + yuan(Math.abs(diff))) + pctText +
+        '</div><div class="m">方案 A ' + yuan(aVal) + ' → 当前 B ' + yuan(bVal) + '</div></div>';
+    }
+    abGrid.innerHTML =
+      diffCell("期末市值差（B − A）", cur.finalVal, lockedPlanA.finalVal, true) +
+      diffCell("累计投入差（B − A）", cur.prin, lockedPlanA.prin, false) +
+      diffCell("投资收益差（B − A）", cur.gain, lockedPlanA.gain, false) +
+      diffCell("期末购买力差（B − A）", cur.realVal, lockedPlanA.realVal, true);
+  }
+  if (lockABtn) {
+    lockABtn.addEventListener("click", function () {
+      lockedPlanA = snapshotPlan(compute());
+      render();
+    });
+  }
+  if (clearABtn) {
+    clearABtn.addEventListener("click", function () {
+      lockedPlanA = null;
+      render();
+    });
+  }
+
+  /* ---------------- 经典历史危机起点回放 & 水下回本耗时 ---------------- */
+  var replayInput = document.getElementById("d_replay"),
+      replayPresets = document.getElementById("btreplay_presets"),
+      replayMeta = document.getElementById("btreplay_meta"),
+      replayGrid = document.getElementById("btreplay_grid"),
+      replaySvg = document.getElementById("btreplay_svg"),
+      replayBox = document.getElementById("btreplay_box");
+
+  function drawReplay(d, key, data) {
+    if (!replayInput || !replayGrid || !replaySvg) return;
+    var startYm = replayInput.value || "2021-11";
+    if (replayPresets) {
+      replayPresets.querySelectorAll("[data-replay]").forEach(function (btn) {
+        btn.setAttribute("aria-pressed", btn.getAttribute("data-replay") === startYm ? "true" : "false");
+      });
+    }
+    var prof = IDX[key] || IDX.ndx;
+    var res = backtestSpecificStart(d, data, startYm, {
+      divOn: SIMPLE.btdiv.value === "1",
+      annualYield: key === "qqq" ? 0 : (prof.yld || 0),
+      fee: readVal("fee"),
+    });
+    if (!res || res.err) {
+      if (replayMeta) replayMeta.textContent = (res && res.err) || "无法回放所选历史起点。";
+      replayGrid.innerHTML = "";
+      while (replaySvg.firstChild) replaySvg.removeChild(replaySvg.firstChild);
+      return;
+    }
+    var yElapsed = Math.floor(res.elapsedMonths / 12), mElapsed = res.elapsedMonths % 12;
+    var spanText = (yElapsed ? yElapsed + " 年" : "") + (mElapsed ? " " + mElapsed + " 个月" : "");
+    var fullNote = res.elapsedMonths < res.targetMonths ? "（截至最新数据 " + res.endYm + "，尚未满 " + d.yrs + " 年）" : "";
+    if (replayMeta) {
+      replayMeta.textContent = "起投 " + res.startYm + " → " + res.endYm + "（共 " + spanText.trim() + "）" + fullNote;
+    }
+    var underVal = res.longestUnderwaterMonths > 0
+      ? res.longestUnderwaterMonths + " 个月"
+      : "未曾浮亏";
+    var underSub = res.longestUnderwaterMonths > 0
+      ? (res.stillUnderwater
+        ? "自 " + res.longestUnderwaterStartYm + " 起至期末尚未回本"
+        : "自 " + res.longestUnderwaterStartYm + " 起套牢，至 " + res.longestUnderwaterRecoveryYm + " 回本")
+      : "持有期间市值始终不低于累计投入本金";
+    var dipVal = res.maxLossPct < -0.05 ? "−" + Math.abs(res.maxLossPct).toFixed(1) + "%" : "未跌破本金";
+    var dipSub = res.maxLossYm ? "最深浮亏出现在 " + res.maxLossYm : "全程未出现账面浮亏";
+    var retSign = res.gain >= 0 ? "＋" : "−";
+    var irrStr = res.irr == null ? "无法确定" : (res.irr * 100).toFixed(2) + "%";
+    replayGrid.innerHTML = [
+      ["期末账户市值", yuan(res.value), "累计投入 " + yuan(res.contributed), res.gain >= 0 ? "up" : "down"],
+      ["总盈亏 / 年化 IRR", retSign + yuan(Math.abs(res.gain)) + "（" + retSign + Math.abs(res.returnPct).toFixed(1) + "%）", "现金流年化 IRR：" + irrStr, res.gain >= 0 ? "up" : "down"],
+      ["途中最大浮亏", dipVal, dipSub, res.maxLossPct < -0.05 ? "down" : "up"],
+      ["最长水下回本耗时", underVal, underSub, res.stillUnderwater ? "down" : res.longestUnderwaterMonths >= 24 ? "down" : "up"],
+    ].map(function (t) {
+      return '<div class="dd-item"><div class="k">' + t[0] + '</div><div class="v ' + t[3] + '">' +
+        t[1] + '</div><div class="m">' + t[2] + "</div></div>";
+    }).join("");
+
+    // Render compact replay SVG chart
+    while (replaySvg.firstChild) replaySvg.removeChild(replaySvg.firstChild);
+    var W = Math.max(260, (replayBox && replayBox.clientWidth) || 700),
+        M = { t: 22, r: 18, b: 30, l: 58 },
+        H = 220 + M.t + M.b,
+        iw = W - M.l - M.r, ih = 220;
+    replaySvg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    replaySvg.setAttribute("width", W);
+    replaySvg.setAttribute("height", H);
+    var pts = res.series, n = pts.length - 1 || 1;
+    var maxV = 1;
+    pts.forEach(function (p) { maxV = Math.max(maxV, p.value, p.contributed); });
+    var ticks = niceTicks(maxV), ymax = ticks[ticks.length - 1] || 1;
+    var X = function (i) { return M.l + (i / n) * iw; };
+    var Y = function (v) { return M.t + ih - (v / ymax) * ih; };
+
+    ticks.forEach(function (t) {
+      replaySvg.appendChild(mk("line", { x1: M.l, x2: M.l + iw, y1: Y(t), y2: Y(t), stroke: "var(--gridline)", "stroke-width": 1 }));
+      var lb = mk("text", { x: M.l - 8, y: Y(t) + 4, "text-anchor": "end", fill: "var(--text-muted)", "font-size": 11 });
+      lb.textContent = axisFmt(t);
+      replaySvg.appendChild(lb);
+    });
+    // Shade underwater spans (value < contributed)
+    for (var ui = 1; ui < pts.length; ui++) {
+      if (pts[ui].value < pts[ui].contributed || pts[ui - 1].value < pts[ui - 1].contributed) {
+        var poly = [
+          X(ui - 1) + "," + Y(pts[ui - 1].contributed),
+          X(ui) + "," + Y(pts[ui].contributed),
+          X(ui) + "," + Y(Math.min(pts[ui].value, pts[ui].contributed)),
+          X(ui - 1) + "," + Y(Math.min(pts[ui - 1].value, pts[ui - 1].contributed)),
+        ].join(" ");
+        replaySvg.appendChild(mk("polygon", { points: poly, fill: "var(--critical)", "fill-opacity": 0.16 }));
+      }
+    }
+    var prinD = pts.map(function (p, i) { return (i ? "L" : "M") + X(i) + " " + Y(p.contributed); }).join(" ");
+    var valD = pts.map(function (p, i) { return (i ? "L" : "M") + X(i) + " " + Y(p.value); }).join(" ");
+    replaySvg.appendChild(mk("path", { d: prinD, fill: "none", stroke: "var(--series-1)", "stroke-width": 1.6, "stroke-dasharray": "5 4" }));
+    replaySvg.appendChild(mk("path", { d: valD, fill: "none", stroke: "var(--series-2)", "stroke-width": 2, "stroke-linejoin": "round" }));
+
+    var tickCount = Math.min(6, Math.max(2, Math.floor(iw / 90)));
+    for (var ti = 0; ti <= tickCount; ti++) {
+      var idx = Math.round(ti * n / tickCount);
+      var xt = mk("text", {
+        x: X(idx), y: M.t + ih + 18,
+        "text-anchor": ti === 0 ? "start" : ti === tickCount ? "end" : "middle",
+        fill: "var(--text-muted)", "font-size": 11,
+      });
+      xt.textContent = pts[idx].ym;
+      replaySvg.appendChild(xt);
+    }
+  }
+
+  if (replayPresets) {
+    replayPresets.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-replay]");
+      if (!btn || !replayInput) return;
+      replayInput.value = btn.getAttribute("data-replay");
+      if (lastBtCtx && lastBtCtx.bt && !lastBtCtx.bt.err) {
+        drawReplay(lastBtCtx.d, lastBtCtx.key, lastBtCtx.bt.data);
+      }
+    });
+  }
+  if (replayInput) {
+    replayInput.addEventListener("change", function () {
+      if (lastBtCtx && lastBtCtx.bt && !lastBtCtx.bt.err) {
+        drawReplay(lastBtCtx.d, lastBtCtx.key, lastBtCtx.bt.data);
+      }
+    });
+  }
+
   function render() {
     syncIdx();
     syncStopRange();
@@ -1641,6 +1849,7 @@ export function mountCalculator() {
     document.getElementById("frequency-equivalent").textContent = "等效每月 " + formatContribution(d.mon) + " 元" + frequencyBasis + "。";
     stageChain.textContent = d.stDesc;
     drawSummary(d);
+    drawPlanACompare(d);
     drawGoal(d);
     drawStop(d);
     drawDrawdown(d);
@@ -1676,6 +1885,7 @@ export function mountCalculator() {
     if (!document.getElementById("chartview").classList.contains("hidden")) drawChart(d);
     if (lastBtCtx && lastBtCtx.bt && !lastBtCtx.bt.err) {
       drawBtChart(lastBtCtx.d, lastBtCtx.bt, lastBtCtx.bt.data);
+      drawReplay(lastBtCtx.d, lastBtCtx.key, lastBtCtx.bt.data);
     }
   }
   if (window.ResizeObserver) {

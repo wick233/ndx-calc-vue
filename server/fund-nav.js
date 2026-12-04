@@ -120,6 +120,52 @@ export function findNavForDate(list, targetDate = '') {
   return { matched, latest };
 }
 
+export async function fetchDrawdownSignal(symbol, fetcher = fetch) {
+  if (typeof symbol !== 'string' || !symbol) return null;
+  try {
+    if (isCnFundCode(symbol)) {
+      const list = await fetchEastmoneyNavList(symbol, fetcher, 250);
+      if (list.length < 2) return null;
+      const high = Math.max(...list.map(item => item.price));
+      const latest = list[list.length - 1];
+      if (!(high > 0) || !(latest.price > 0)) return null;
+      return {
+        drawdownPct: (latest.price / high - 1) * 100,
+        latestPrice: latest.price,
+        highPrice: high,
+        date: latest.date,
+      };
+    }
+    if (/^[A-Z][A-Z0-9.-]{0,11}$/.test(symbol)) {
+      const response = await fetcher(
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1y&interval=1d`,
+        {
+          headers: { 'user-agent': 'Mozilla/5.0 Top100Dashboard/1.0' },
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      if (!response.ok) return null;
+      const payload = await response.json();
+      const result = payload?.chart?.result?.[0];
+      const closes = (result?.indicators?.quote?.[0]?.close || []).filter(n => Number.isFinite(n) && n > 0);
+      if (closes.length < 2) return null;
+      const high = Math.max(...closes);
+      const latestPrice = closes[closes.length - 1];
+      const ts = result?.timestamp?.[result.timestamp.length - 1];
+      const date = Number.isFinite(ts) ? new Date(ts * 1000).toISOString().slice(0, 10) : '';
+      return {
+        drawdownPct: (latestPrice / high - 1) * 100,
+        latestPrice,
+        highPrice: high,
+        date,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function backfillPendingNavs(db, nowMs = Date.now(), fetcher = fetch) {
   if (!db) return { updated: 0, checked: 0 };
   const today = beijingDateParts(nowMs).ymd;

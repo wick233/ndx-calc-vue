@@ -33,6 +33,7 @@ async function showChart() {
         <span><span class="swatch" style="background:var(--series-1)"></span>累计投入本金</span>
         <span><span class="swatch" style="background:var(--series-2)"></span>投资收益</span>
         <span><span class="swatch" style="width:14px;height:2px;border-radius:1px;background:var(--series-2)"></span>账户市值（本金＋收益）</span>
+        <span id="leg_plan_a" class="hidden"><span class="swatch" style="width:14px;height:0;border-top:2px dashed var(--scenario-best);background:none"></span>对照方案 A 市值</span>
       </div>
     </div>
     <div id="tableview" :class="{ hidden: view !== 'table' }" style="overflow-x:auto">

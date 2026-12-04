@@ -118,6 +118,31 @@
       </div>
     </div>
 
+    <!-- 经典历史危机起点回放 & 水下回本耗时 -->
+    <details id="btreplay_details" style="margin-top:18px" open>
+      <summary style="cursor:pointer;font-size:13px;font-weight:600">经典历史危机起点回放 · 看看买在高点要熬多久回本</summary>
+      <div class="optrow" style="margin-top:10px" id="btreplay_presets">
+        <button class="btn" type="button" data-replay="2000-03">2000-03 互联网泡沫顶</button>
+        <button class="btn" type="button" data-replay="2007-10">2007-10 次贷危机前</button>
+        <button class="btn" type="button" data-replay="2020-02">2020-02 疫情熔断前</button>
+        <button class="btn" type="button" data-replay="2021-11">2021-11 加息周期顶</button>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin-left:auto">
+          <span>自选起点</span>
+          <input type="month" id="d_replay" value="2021-11" aria-label="自选历史回放起点">
+        </label>
+      </div>
+      <p class="bt-note" id="btreplay_meta"></p>
+      <div class="dd" id="btreplay_grid"></div>
+      <div class="chart-box" id="btreplay_box" style="margin-top:10px">
+        <div class="chart-scroll"><svg id="btreplay_svg" role="img" aria-label="指定历史起点账户市值与累计本金回放曲线"></svg></div>
+      </div>
+      <div class="legend">
+        <span><span class="swatch" style="width:14px;height:2px;border-radius:1px;background:var(--series-2)"></span>账户市值</span>
+        <span><span class="swatch" style="width:14px;height:0;border-top:2px dashed var(--series-1);background:none"></span>累计投入本金</span>
+        <span><span class="swatch" style="background:var(--critical);opacity:.2"></span>水下浮亏区间（市值低于累计本金）</span>
+      </div>
+    </details>
+
     <!-- 同一套方案放进三个标的（展开时懒计算，逻辑见 drawCmp） -->
     <details id="btcmp_details" style="margin-top:18px">
       <summary style="cursor:pointer;font-size:13px;font-weight:600">三个标的并排对比</summary>

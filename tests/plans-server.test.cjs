@@ -4,7 +4,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 
-function db(withPriceMigration = true, withWatchlistMigration = true, withNavDateMigration = withPriceMigration) {
+function db(withPriceMigration = true, withWatchlistMigration = true, withNavDateMigration = withPriceMigration, withSideAndDip = withNavDateMigration) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0001_plans.sql'), 'utf8'));
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0003_plan_executions.sql'), 'utf8'));
@@ -16,6 +16,9 @@ function db(withPriceMigration = true, withWatchlistMigration = true, withNavDat
   }
   if (withNavDateMigration) {
     sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0006_execution_nav_date.sql'), 'utf8'));
+  }
+  if (withSideAndDip) {
+    sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0007_execution_side_and_dip.sql'), 'utf8'));
   }
   return { prepare(sql) { return { bind(...args) {
     const stmt = sqlite.prepare(sql);
@@ -349,4 +352,54 @@ test('Historical check-ins persist executedDate, reject future dates, and fetch 
   const { execution } = await histRes.json();
   assert.equal(execution.executedAt, Date.parse('2026-10-15T08:00:00Z'));
   assert.equal(execution.navDate, '2026-10-16');
+});
+
+test('Sell check-ins compute realized P&L, CSV batch import works, and Cron appends dip-buy signal', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const { sendDuePlans } = await import('../server/plans-cron.js');
+  const cfg = { ...env, PLANS_DB: db() };
+  let tick = Date.parse('2026-12-02T00:00:00Z');
+  const deps = { authenticate: async () => true, now: () => (tick += 1000) };
+
+  // Create plan with dipThreshold=15, dipMultiplier=2
+  const made = await handlePlans(
+    request('/api/plans', 'POST', { ...plan, dipThreshold: 15, dipMultiplier: 2 }),
+    cfg,
+    deps,
+  );
+  assert.equal(made.status, 201);
+  const { plan: p } = await made.json();
+  assert.equal(p.dipThreshold, 15);
+  assert.equal(p.dipMultiplier, 2);
+
+  // Batch import: buy $200 @ $100 (2 shares), sell $150 @ $150 (1 share -> +$50 realized, 1 share remaining @ $100 avg)
+  const importRes = await handlePlans(
+    request('/api/plans/checkins/import', 'POST', {
+      rows: [
+        { symbol: 'QQQ', executedDate: '2026-10-01', amount: 200, unitPrice: 100, side: 'buy', note: '首投' },
+        { symbol: 'QQQ', executedDate: '2026-11-01', amount: 150, unitPrice: 150, side: 'sell', note: '止盈一半' },
+        { symbol: 'UNKNOWN', executedDate: '2026-11-02', amount: 50 },
+      ],
+    }),
+    cfg,
+    deps,
+  );
+  assert.equal(importRes.status, 201);
+  const imp = await importRes.json();
+  assert.equal(imp.imported, 2);
+  assert.equal(imp.skipped, 1);
+  assert.equal(imp.executionSummary[0].totalShares, 1);
+  assert.equal(imp.executionSummary[0].avgCost, 100);
+  assert.equal(imp.executionSummary[0].realizedPnl, 50);
+
+  // Cron with -20% drawdown triggers ×2 dip boost message!
+  const sent = [];
+  const dipFetcher = async () => Response.json({
+    chart: { result: [{ timestamp: [1, 2], indicators: { quote: [{ close: [500, 400] }] } }] },
+  });
+  await sendDuePlans(cfg, p.nextAt, async (_env, msg) => { sent.push(msg.body); }, dipFetcher);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /-20\.0%/);
+  assert.match(sent[0], /×2/);
+  assert.match(sent[0], /USD 200/);
 });

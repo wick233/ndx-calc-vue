@@ -6,14 +6,23 @@ import { nextReminder, normalizePlan } from './plans-schedule.js';
 
 const reply = (payload, status = 200) => Response.json(payload, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 const error = (message, status) => reply({ error: message }, status);
-const publicPlan = ({ id, symbol, amount, currency, frequency, day, time, active, next_at }) =>
-  ({ id, symbol, amount, currency, frequency, day, time, active: Boolean(active), nextAt: next_at });
-const publicExecution = ({ id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, note, executed_at }) => ({
+const publicPlan = ({ id, symbol, amount, currency, frequency, day, time, active, next_at, dip_threshold, dip_multiplier, dipThreshold, dipMultiplier }) => {
+  const out = { id, symbol, amount, currency, frequency, day, time, active: Boolean(active), nextAt: next_at };
+  const threshold = Number(dip_threshold ?? dipThreshold);
+  const multiplier = Number(dip_multiplier ?? dipMultiplier);
+  if (Number.isFinite(threshold) && threshold >= 5) {
+    out.dipThreshold = threshold;
+    out.dipMultiplier = Number.isFinite(multiplier) && multiplier >= 1.1 ? multiplier : 2;
+  }
+  return out;
+};
+const publicExecution = ({ id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, side, note, executed_at }) => ({
   id,
   planId: plan_id,
   symbol,
   amount,
   currency,
+  side: side === 'sell' ? 'sell' : 'buy',
   unitPrice: Number.isFinite(unit_price) && unit_price > 0 ? unit_price : null,
   shares: Number.isFinite(shares) && shares > 0 ? shares : null,
   navDate: typeof nav_date === 'string' && nav_date ? nav_date : null,
@@ -21,24 +30,73 @@ const publicExecution = ({ id, plan_id, symbol, amount, currency, unit_price, sh
   executedAt: executed_at,
 });
 
-const publicSummary = ({ plan_id, count, total_amount, priced_count, priced_amount, total_shares }) => {
-  const shares = Number(total_shares) || 0;
-  const pricedAmount = Number(priced_amount) || 0;
-  return {
-    planId: plan_id,
-    count: Number(count) || 0,
-    totalAmount: Math.round((Number(total_amount) || 0) * 100) / 100,
-    pricedCount: Number(priced_count) || 0,
-    pricedAmount: Math.round(pricedAmount * 100) / 100,
-    totalShares: Math.round(shares * 1e6) / 1e6,
-    avgCost: shares > 0 ? Math.round((pricedAmount / shares) * 1e6) / 1e6 : null,
-  };
-};
+function summarizeExecutions(rows) {
+  const byPlan = new Map();
+  for (const row of rows) {
+    const planId = row.plan_id;
+    let st = byPlan.get(planId);
+    if (!st) {
+      st = {
+        planId,
+        count: 0,
+        buyCount: 0,
+        sellCount: 0,
+        totalAmount: 0,
+        totalSold: 0,
+        pricedCount: 0,
+        pricedAmount: 0,
+        totalShares: 0,
+        realizedPnl: 0,
+      };
+      byPlan.set(planId, st);
+    }
+    const amt = Number(row.amount) || 0;
+    const shares = Number(row.shares) || 0;
+    const isSell = row.side === 'sell';
+    st.count += 1;
+    if (isSell) {
+      st.sellCount += 1;
+      st.totalSold += amt;
+      if (shares > 0 && st.totalShares > 0) {
+        const avg = st.pricedAmount / st.totalShares;
+        const soldShares = Math.min(shares, st.totalShares);
+        const soldCost = avg * soldShares;
+        st.realizedPnl += amt - soldCost;
+        st.totalShares = Math.max(0, st.totalShares - soldShares);
+        st.pricedAmount = Math.max(0, st.pricedAmount - soldCost);
+      } else if (shares > 0) {
+        st.realizedPnl += amt;
+      }
+    } else {
+      st.buyCount += 1;
+      st.totalAmount += amt;
+      if (shares > 0) {
+        st.pricedCount += 1;
+        st.pricedAmount += amt;
+        st.totalShares += shares;
+      }
+    }
+  }
+  return [...byPlan.values()].map(st => ({
+    planId: st.planId,
+    count: st.count,
+    buyCount: st.buyCount,
+    sellCount: st.sellCount,
+    totalAmount: Math.round(st.totalAmount * 100) / 100,
+    totalSold: Math.round(st.totalSold * 100) / 100,
+    pricedCount: st.pricedCount,
+    pricedAmount: Math.round(st.pricedAmount * 100) / 100,
+    totalShares: Math.round(st.totalShares * 1e6) / 1e6,
+    avgCost: st.totalShares > 0 ? Math.round((st.pricedAmount / st.totalShares) * 1e6) / 1e6 : null,
+    realizedPnl: Math.round(st.realizedPnl * 100) / 100,
+  }));
+}
 
 async function readExecutions(db, { planId = null, limit = 100, offset = 0 } = {}) {
   const where = planId ? ' WHERE plan_id=?' : '';
   const params = planId ? [planId, limit, offset] : [limit, offset];
   for (const cols of [
+    'id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, side, note, executed_at',
     'id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, note, executed_at',
     'id, plan_id, symbol, amount, currency, unit_price, shares, note, executed_at',
     'id, plan_id, symbol, amount, currency, note, executed_at',
@@ -56,33 +114,24 @@ async function readExecutions(db, { planId = null, limit = 100, offset = 0 } = {
 }
 
 async function readExecutionSummary(db) {
-  try {
-    const { results } = await db.prepare(`
-      SELECT plan_id,
-             COUNT(*) AS count,
-             SUM(amount) AS total_amount,
-             SUM(CASE WHEN shares IS NOT NULL AND shares > 0 THEN 1 ELSE 0 END) AS priced_count,
-             SUM(CASE WHEN shares IS NOT NULL AND shares > 0 THEN amount ELSE 0 END) AS priced_amount,
-             SUM(CASE WHEN shares IS NOT NULL AND shares > 0 THEN shares ELSE 0 END) AS total_shares
-      FROM plan_executions
-      GROUP BY plan_id
-    `).bind().all();
-    return results.map(publicSummary);
-  } catch {
+  for (const cols of [
+    'plan_id, amount, shares, side, executed_at, id',
+    'plan_id, amount, shares, executed_at, id',
+    'plan_id, amount, executed_at, id',
+  ]) {
     try {
-      const { results } = await db.prepare(`
-        SELECT plan_id, COUNT(*) AS count, SUM(amount) AS total_amount
-        FROM plan_executions
-        GROUP BY plan_id
-      `).bind().all();
-      return results.map(publicSummary);
+      const { results } = await db.prepare(
+        `SELECT ${cols} FROM plan_executions ORDER BY executed_at ASC, id ASC`,
+      ).bind().all();
+      return summarizeExecutions(results);
     } catch {
-      return [];
+      // Fallback for older schemas.
     }
   }
+  return [];
 }
 
-async function readInput(request) {
+async function readInput(request, maxBytes = 4096) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') || '')) throw new Error('请求必须为 JSON');
   const reader = request.body?.getReader();
   if (!reader) throw new Error('请求内容为空');
@@ -92,10 +141,37 @@ async function readInput(request) {
     const { done, value } = await reader.read();
     if (done) break;
     bytes += value.byteLength;
-    if (bytes > 4096) { await reader.cancel(); throw new Error('请求内容过长'); }
+    if (bytes > maxBytes) { await reader.cancel(); throw new Error('请求内容过长'); }
     text += decoder.decode(value, { stream: true });
   }
   return JSON.parse(text + decoder.decode());
+}
+
+async function insertExecutionRow(db, row) {
+  const { id, planId, symbol, amount, currency, unitPrice, shares, navDate, side, note, executedAt } = row;
+  try {
+    await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,nav_date,side,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, planId, symbol, amount, currency, unitPrice, shares, navDate, side, note, executedAt).run();
+    return { navDate, side };
+  } catch {
+    if (side === 'sell') throw new Error('数据库尚未升级，无法记录卖出（请先执行 0007 迁移）');
+    try {
+      await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,nav_date,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+        .bind(id, planId, symbol, amount, currency, unitPrice, shares, navDate, note, executedAt).run();
+      return { navDate, side: 'buy' };
+    } catch {
+      try {
+        await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?)')
+          .bind(id, planId, symbol, amount, currency, unitPrice, shares, note, executedAt).run();
+        return { navDate: null, side: 'buy' };
+      } catch (cause) {
+        if (unitPrice !== null) throw cause;
+        await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,note,executed_at) VALUES (?,?,?,?,?,?,?)')
+          .bind(id, planId, symbol, amount, currency, note, executedAt).run();
+        return { navDate: null, side: 'buy' };
+      }
+    }
+  }
 }
 
 export async function handlePlans(request, env, deps = {}) {
@@ -197,6 +273,79 @@ export async function handlePlans(request, env, deps = {}) {
       }
       return reply({ symbols: unique });
     }
+    if (path === `${base}/checkins/import` && method === 'POST') {
+      let body;
+      try { body = await readInput(request, 65_536); }
+      catch (e) { return error(e instanceof SyntaxError ? '请求不是有效 JSON' : e.message || '导入内容无效', 400); }
+      if (!Array.isArray(body?.rows) || !body.rows.length) return error('请提供至少一条待导入记录', 400);
+      if (body.rows.length > 200) return error('单次最多导入 200 条记录', 400);
+      const { results: planRows } = await db.prepare('SELECT id, symbol, currency FROM plans').bind().all();
+      const planById = new Map(planRows.map(p => [p.id, p]));
+      const planBySymbol = new Map();
+      for (const p of planRows) {
+        if (!planBySymbol.has(p.symbol)) planBySymbol.set(p.symbol, p);
+      }
+      const todayYmd = beijingDateParts(now).ymd;
+      const minTs = Date.UTC(2000, 0, 1);
+      const maxTs = now + 86_400_000;
+      let imported = 0;
+      let skipped = 0;
+      const errors = [];
+      for (let i = 0; i < body.rows.length; i++) {
+        const item = body.rows[i] || {};
+        const sym = typeof item.symbol === 'string' ? item.symbol.trim().toUpperCase() : '';
+        const plan = (typeof item.planId === 'string' && planById.get(item.planId)) || (sym && planBySymbol.get(sym));
+        if (!plan) { skipped++; errors.push(`第 ${i + 1} 行：未找到对应计划（${sym || '无代码'}）`); continue; }
+        const rawAmt = Number(item.amount);
+        if (!Number.isFinite(rawAmt) || rawAmt <= 0 || rawAmt > 1_000_000) { skipped++; errors.push(`第 ${i + 1} 行：金额无效`); continue; }
+        const amount = Math.round(rawAmt * 100) / 100;
+        const side = item.side === 'sell' || item.side === '卖出' ? 'sell' : 'buy';
+        let unitPrice = null;
+        let shares = null;
+        if (item.unitPrice !== undefined && item.unitPrice !== '' && item.unitPrice !== null) {
+          const p = Number(item.unitPrice);
+          if (!Number.isFinite(p) || p <= 0 || p > 1_000_000) { skipped++; errors.push(`第 ${i + 1} 行：成交单价无效`); continue; }
+          unitPrice = Math.round(p * 1e6) / 1e6;
+          shares = Math.round((amount / unitPrice) * 1e6) / 1e6;
+        }
+        const timing = item.tradeTiming === 'after15' ? 'after15' : 'before15';
+        let executedAt = now;
+        if (typeof item.executedDate === 'string' && item.executedDate.trim()) {
+          const d = item.executedDate.trim().slice(0, 10).replaceAll('/', '-');
+          if (!isValidYmd(d) || d > todayYmd) { skipped++; errors.push(`第 ${i + 1} 行：日期无效（${item.executedDate}）`); continue; }
+          executedAt = d === todayYmd ? now : beijingDateToMs(d, timing === 'after15' ? 16 : 14, 0);
+        }
+        if (!Number.isFinite(executedAt) || executedAt < minTs || executedAt > maxTs) { skipped++; errors.push(`第 ${i + 1} 行：日期超出范围`); continue; }
+        let navDate = null;
+        if (typeof item.navDate === 'string' && isValidYmd(item.navDate.trim())) {
+          navDate = item.navDate.trim();
+        } else if (isCnFundCode(plan.symbol) && unitPrice === null && side === 'buy') {
+          navDate = resolveFundNavDate(executedAt, timing);
+        }
+        const note = typeof item.note === 'string' ? item.note.trim().slice(0, 100) : '';
+        try {
+          await insertExecutionRow(db, {
+            id: crypto.randomUUID(),
+            planId: plan.id,
+            symbol: plan.symbol,
+            amount,
+            currency: plan.currency,
+            unitPrice,
+            shares,
+            navDate,
+            side,
+            note,
+            executedAt,
+          });
+          imported++;
+        } catch (cause) {
+          skipped++;
+          errors.push(`第 ${i + 1} 行：${cause.message || '写入失败'}`);
+        }
+      }
+      const [executions, executionSummary] = await Promise.all([readExecutions(db), readExecutionSummary(db)]);
+      return reply({ imported, skipped, errors: errors.slice(0, 10), executions, executionSummary }, imported > 0 ? 201 : 400);
+    }
     if (path === `${base}/checkins/sync-nav` && method === 'POST') {
       const backfill = await backfillPendingNavs(db, now, deps.fetcher ?? fetch);
       const [executions, executionSummary] = await Promise.all([readExecutions(db), readExecutionSummary(db)]);
@@ -234,6 +383,8 @@ export async function handlePlans(request, env, deps = {}) {
       const rawAmount = body?.amount === undefined || body?.amount === '' ? plan.amount : Number(body.amount);
       if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 1_000_000) return error('实投金额无效', 400);
       const amount = Math.round(rawAmount * 100) / 100;
+      const side = body?.side === 'sell' ? 'sell' : 'buy';
+      if (body?.side !== undefined && body.side !== 'buy' && body.side !== 'sell') return error('交易方向无效', 400);
       const hasPrice = body?.unitPrice !== undefined && body?.unitPrice !== '' && body?.unitPrice !== null;
       let unitPrice = null;
       let shares = null;
@@ -265,41 +416,40 @@ export async function handlePlans(request, env, deps = {}) {
       if (body?.navDate !== undefined && body?.navDate !== '' && body?.navDate !== null) {
         if (!isValidYmd(body.navDate)) return error('净值日期格式无效', 400);
         navDate = body.navDate;
-      } else if (isCnFundCode(plan.symbol) && unitPrice === null) {
+      } else if (isCnFundCode(plan.symbol) && unitPrice === null && side === 'buy') {
         navDate = resolveFundNavDate(executedAt, timing);
       }
       const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 100) : '';
       const execId = crypto.randomUUID();
+      let stored;
       try {
-        await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,nav_date,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
-          .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, navDate, note, executedAt).run();
-      } catch {
-        try {
-          await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?)')
-            .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, note, executedAt).run();
-          navDate = null;
-        } catch (cause) {
-          if (unitPrice !== null) throw cause;
-          await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,note,executed_at) VALUES (?,?,?,?,?,?,?)')
-            .bind(execId, plan.id, plan.symbol, amount, plan.currency, note, executedAt).run();
-          navDate = null;
-        }
+        stored = await insertExecutionRow(db, {
+          id: execId, planId: plan.id, symbol: plan.symbol, amount, currency: plan.currency,
+          unitPrice, shares, navDate, side, note, executedAt,
+        });
+      } catch (cause) {
+        return error(cause.message || '打卡记录保存失败', 503);
       }
       const executionSummary = await readExecutionSummary(db);
       return reply({
-        execution: publicExecution({ id: execId, plan_id: plan.id, symbol: plan.symbol, amount, currency: plan.currency, unit_price: unitPrice, shares, nav_date: navDate, note, executed_at: executedAt }),
+        execution: publicExecution({ id: execId, plan_id: plan.id, symbol: plan.symbol, amount, currency: plan.currency, unit_price: unitPrice, shares, nav_date: stored.navDate, side: stored.side, note, executed_at: executedAt }),
         executionSummary,
       }, 201);
     }
     const execIdMatch = path.match(/^\/api\/plans\/checkins\/([\da-f-]{36})$/);
     if (method === 'PATCH' && execIdMatch) {
       let existing;
-      try {
-        existing = await db.prepare('SELECT id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, note, executed_at FROM plan_executions WHERE id=?')
-          .bind(execIdMatch[1]).first();
-      } catch {
-        existing = await db.prepare('SELECT id, plan_id, symbol, amount, currency, unit_price, shares, note, executed_at FROM plan_executions WHERE id=?')
-          .bind(execIdMatch[1]).first();
+      for (const cols of [
+        'id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, side, note, executed_at',
+        'id, plan_id, symbol, amount, currency, unit_price, shares, nav_date, note, executed_at',
+        'id, plan_id, symbol, amount, currency, unit_price, shares, note, executed_at',
+      ]) {
+        try {
+          existing = await db.prepare(`SELECT ${cols} FROM plan_executions WHERE id=?`).bind(execIdMatch[1]).first();
+          break;
+        } catch {
+          // fallback
+        }
       }
       if (!existing) return error('找不到该打卡记录', 404);
       let body;
@@ -342,15 +492,27 @@ export async function handlePlans(request, env, deps = {}) {
     let input, next;
     try { input = normalizePlan(await readInput(request)); next = nextReminder(input, now); }
     catch (e) { return error(e instanceof SyntaxError ? '请求不是有效 JSON' : e.message || '计划设置无效', 400); }
-    const { symbol, amount, currency, frequency, day, time, active } = input;
+    const { symbol, amount, currency, frequency, day, time, active, dipThreshold = null, dipMultiplier = null } = input;
     const id = creating ? crypto.randomUUID() : idMatch[1];
     if (creating) {
-      const result = await db.prepare(`INSERT INTO plans (id,symbol,amount,currency,frequency,day,time,active,next_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM plans)<50`)
-        .bind(id, symbol, amount, currency, frequency, day, time, +active, next, now).run();
+      let result;
+      try {
+        result = await db.prepare(`INSERT INTO plans (id,symbol,amount,currency,frequency,day,time,active,next_at,created_at,dip_threshold,dip_multiplier) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM plans)<50`)
+          .bind(id, symbol, amount, currency, frequency, day, time, +active, next, now, dipThreshold, dipMultiplier).run();
+      } catch {
+        result = await db.prepare(`INSERT INTO plans (id,symbol,amount,currency,frequency,day,time,active,next_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM plans)<50`)
+          .bind(id, symbol, amount, currency, frequency, day, time, +active, next, now).run();
+      }
       if (!result.meta.changes) return error('最多保存 50 条计划', 409);
     } else {
-      const result = await db.prepare(`UPDATE plans SET symbol=?,amount=?,currency=?,frequency=?,day=?,time=?,active=?,next_at=?,retry_at=0,claim=NULL WHERE id=?`)
-        .bind(symbol, amount, currency, frequency, day, time, +active, next, id).run();
+      let result;
+      try {
+        result = await db.prepare(`UPDATE plans SET symbol=?,amount=?,currency=?,frequency=?,day=?,time=?,active=?,next_at=?,retry_at=0,claim=NULL,dip_threshold=?,dip_multiplier=? WHERE id=?`)
+          .bind(symbol, amount, currency, frequency, day, time, +active, next, dipThreshold, dipMultiplier, id).run();
+      } catch {
+        result = await db.prepare(`UPDATE plans SET symbol=?,amount=?,currency=?,frequency=?,day=?,time=?,active=?,next_at=?,retry_at=0,claim=NULL WHERE id=?`)
+          .bind(symbol, amount, currency, frequency, day, time, +active, next, id).run();
+      }
       if (!result.meta.changes) return error('找不到该计划', 404);
     }
     return reply({ plan: publicPlan({ ...input, id, next_at: next }) }, creating ? 201 : 200);

@@ -191,3 +191,20 @@ test('dip-buying multiplies contributions when drawdown hits threshold and match
   const path = btPath(plan, result.rets, 0, 'dip');
   assert.ok(Math.abs(path[12] - result.dipBuy.med) < 1e-9);
 });
+
+test('backtestSpecificStart computes max loss and underwater recovery duration', async () => {
+  const { backtestSpecificStart } = await import('../src/core/backtest.js');
+  const data = { start: '2020-01', end: '2020-05', closes: [100, 70, 50, 60, 120] };
+  const d = { lump: 1000, yrs: 2, stop: 0, spend: 0, payAt: () => 0 };
+  const res = backtestSpecificStart(d, data, '2020-01', { divOn: false, fee: 0 });
+  assert.equal(res.startYm, '2020-01');
+  assert.equal(res.endYm, '2020-05');
+  assert.equal(res.elapsedMonths, 4);
+  assert.ok(Math.abs(res.maxLossPct - (-50)) < 1e-6);
+  assert.equal(res.maxLossYm, '2020-03');
+  assert.equal(res.longestUnderwaterMonths, 3);
+  assert.equal(res.longestUnderwaterStartYm, '2020-02');
+  assert.equal(res.longestUnderwaterRecoveryYm, '2020-05');
+  assert.equal(res.stillUnderwater, false);
+  assert.ok(Math.abs(res.value - 1200) < 1e-6);
+});

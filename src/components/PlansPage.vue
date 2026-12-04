@@ -1,6 +1,8 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue';
 import FundDisclosure from './FundDisclosure.vue';
+import QuoteChart from './QuoteChart.vue';
+import { computePortfolioDashboard, latestUsdCnyRate, parseCheckinsCsv } from '../core/portfolio-stats.js';
 import { useTheme } from '../core/theme.js';
 import { fundPresets } from '../data/fund-disclosures.js';
 import { consumePlanDraft, consumePlanSelection, parsePlanSymbol, storePlanSelection } from '../data/market-plan.js';
@@ -38,6 +40,7 @@ const feedbackArea = ref('form');
 const loginUrl = ref('');
 const editing = ref(null);
 const checkinPlanId = ref(null);
+const checkinSide = ref('buy');
 const checkinAmount = ref('');
 const checkinDate = ref('');
 const checkinPrice = ref('');
@@ -47,11 +50,14 @@ const checkinFetchedQuote = ref(null);
 const editingExecId = ref(null);
 const editingExecPrice = ref('');
 const syncingPendingNav = ref(false);
+const showCsvImport = ref(false);
+const csvImportText = ref('');
+const importingCsv = ref(false);
 const symbolField = ref(null);
 const deleteDialog = ref(null);
 const deleting = ref(null);
 const listHeading = ref(null);
-const newPlan = () => ({ symbol: '', amount: '', currency: 'USD', frequency: 'monthly', day: 1, time: '09:00' });
+const newPlan = () => ({ symbol: '', amount: '', currency: 'USD', frequency: 'monthly', day: 1, time: '09:00', dipEnabled: false, dipThreshold: '15', dipMultiplier: '2' });
 const form = ref(newPlan());
 const previousFrequency = ref('monthly');
 
@@ -120,31 +126,59 @@ const executionStats = computed(() => {
     for (const row of executionSummary.value) {
       map.set(row.planId, {
         count: Number(row.count) || 0,
+        buyCount: Number(row.buyCount ?? row.count) || 0,
+        sellCount: Number(row.sellCount) || 0,
         total: Number(row.totalAmount) || 0,
+        totalSold: Number(row.totalSold) || 0,
         pricedCount: Number(row.pricedCount) || 0,
         pricedAmount: Number(row.pricedAmount) || 0,
         totalShares: Number(row.totalShares) || 0,
         avgCost: Number.isFinite(row.avgCost) && row.avgCost > 0 ? row.avgCost : null,
+        realizedPnl: Number(row.realizedPnl) || 0,
       });
     }
     return map;
   }
-  for (const row of executions.value) {
-    const prev = map.get(row.planId) || { count: 0, total: 0, pricedCount: 0, pricedAmount: 0, totalShares: 0, avgCost: null };
+  const ordered = [...executions.value].sort((a, b) => (a.executedAt || 0) - (b.executedAt || 0));
+  for (const row of ordered) {
+    const prev = map.get(row.planId) || { count: 0, buyCount: 0, sellCount: 0, total: 0, totalSold: 0, pricedCount: 0, pricedAmount: 0, totalShares: 0, avgCost: null, realizedPnl: 0 };
     const amt = Number(row.amount) || 0;
     const shares = Number(row.shares) || 0;
     prev.count += 1;
-    prev.total += amt;
-    if (shares > 0) {
-      prev.pricedCount += 1;
-      prev.pricedAmount += amt;
-      prev.totalShares += shares;
-      prev.avgCost = prev.pricedAmount / prev.totalShares;
+    if (row.side === 'sell') {
+      prev.sellCount += 1;
+      prev.totalSold += amt;
+      if (shares > 0 && prev.totalShares > 0) {
+        const avg = prev.pricedAmount / prev.totalShares;
+        const soldShares = Math.min(shares, prev.totalShares);
+        const soldCost = avg * soldShares;
+        prev.realizedPnl += amt - soldCost;
+        prev.totalShares = Math.max(0, prev.totalShares - soldShares);
+        prev.pricedAmount = Math.max(0, prev.pricedAmount - soldCost);
+        prev.avgCost = prev.totalShares > 0 ? prev.pricedAmount / prev.totalShares : null;
+      }
+    } else {
+      prev.buyCount += 1;
+      prev.total += amt;
+      if (shares > 0) {
+        prev.pricedCount += 1;
+        prev.pricedAmount += amt;
+        prev.totalShares += shares;
+        prev.avgCost = prev.pricedAmount / prev.totalShares;
+      }
     }
     map.set(row.planId, prev);
   }
   return map;
 });
+
+const portfolioDashboard = computed(() => computePortfolioDashboard({
+  plans: plans.value || [],
+  executions: executions.value,
+  summaryMap: executionStats.value,
+  quotesBySymbol: quotesBySymbol.value,
+  fxRate: latestUsdCnyRate(typeof window !== 'undefined' ? window.FX_DATA : null),
+}));
 
 const portfolioOverview = computed(() => {
   if (!plans.value?.length) return null;
@@ -225,7 +259,8 @@ async function fetchLatestClose(symbol) {
       const data = await response.json();
       const price = Number(data?.price);
       if (!Number.isFinite(price) || price <= 0) return null;
-      const quote = { price, date: data.date || '', source: 'eastmoney' };
+      const changePct = Number.isFinite(Number(data?.changePct)) ? Number(data.changePct) : null;
+      const quote = { price, date: data.date || '', changePct, source: 'eastmoney' };
       quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
       return quote;
     } catch {
@@ -240,15 +275,15 @@ async function fetchLatestClose(symbol) {
     if (!response.ok) return null;
     const data = await response.json();
     const bars = Array.isArray(data?.bars) ? data.bars : [];
-    for (let i = bars.length - 1; i >= 0; i--) {
-      const [date, , close] = bars[i] || [];
-      if (Number.isFinite(close) && close > 0) {
-        const quote = { price: close, date: date || '', source: 'top100' };
-        quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
-        return quote;
-      }
-    }
-    return null;
+    const valid = bars
+      .map(bar => ({ date: bar?.[0] || '', close: Number(bar?.[2]) }))
+      .filter(row => Number.isFinite(row.close) && row.close > 0);
+    if (!valid.length) return null;
+    const latest = valid[valid.length - 1];
+    const prev = valid.length >= 2 ? valid[valid.length - 2].close : null;
+    const quote = { price: latest.close, prevClose: prev, date: latest.date, source: 'top100' };
+    quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
+    return quote;
   } catch {
     return null;
   }
@@ -352,13 +387,27 @@ async function logout() {
   }
 }
 
-function planFields({ symbol, amount, currency, frequency, day, time }) {
-  return { symbol, amount, currency, frequency, day: frequency === 'daily' ? 1 : day, time };
+function planFields({ symbol, amount, currency, frequency, day, time, dipEnabled, dipThreshold, dipMultiplier }) {
+  const out = { symbol, amount, currency, frequency, day: frequency === 'daily' ? 1 : day, time };
+  const threshold = dipEnabled === false ? null : Number(dipThreshold);
+  const multiplier = Number(dipMultiplier);
+  if (Number.isFinite(threshold) && threshold >= 5) {
+    out.dipThreshold = Math.round(threshold * 10) / 10;
+    out.dipMultiplier = Number.isFinite(multiplier) && multiplier >= 1.1 ? Math.round(multiplier * 10) / 10 : 2;
+  }
+  return out;
 }
 
 async function editPlan(plan) {
   editing.value = plan;
-  form.value = { ...planFields(plan), amount: String(plan.amount) };
+  form.value = {
+    ...newPlan(),
+    ...planFields(plan),
+    amount: String(plan.amount),
+    dipEnabled: Boolean(plan.dipThreshold >= 5),
+    dipThreshold: plan.dipThreshold >= 5 ? String(plan.dipThreshold) : '15',
+    dipMultiplier: plan.dipMultiplier >= 1.1 ? String(plan.dipMultiplier) : '2',
+  };
   previousFrequency.value = form.value.frequency;
   error.value = '';
   status.value = '';
@@ -394,6 +443,12 @@ function validationError(plan, rawAmount) {
   const max = plan.frequency === 'daily' ? 1 : plan.frequency === 'weekly' ? 7 : plan.frequency === 'monthly' ? 31 : 0;
   if (!Number.isInteger(plan.day) || plan.day < 1 || plan.day > max) return '请选择有效的提醒日期。';
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(plan.time)) return '请选择有效的提醒时间。';
+  if (form.value.dipEnabled) {
+    const t = Number(form.value.dipThreshold);
+    const m = Number(form.value.dipMultiplier);
+    if (!Number.isFinite(t) || t < 5 || t > 80) return '回撤加仓阈值需在 5% 至 80% 之间。';
+    if (!Number.isFinite(m) || m < 1.1 || m > 5) return '回撤加仓倍数需在 1.1 至 5 倍之间。';
+  }
   return '';
 }
 
@@ -493,6 +548,7 @@ function confirmDelete() {
 
 function openCheckin(plan) {
   checkinPlanId.value = plan.id;
+  checkinSide.value = 'buy';
   checkinAmount.value = String(plan.amount);
   checkinDate.value = todayBeijingYmd();
   checkinTiming.value = defaultTradeTiming();
@@ -594,6 +650,7 @@ function submitCheckin(plan) {
   }
   return mutate('list', async () => {
     const body = { amount: amt, note: checkinNote.value.trim() };
+    if (checkinSide.value === 'sell') body.side = 'sell';
     if (checkinDate.value < today) {
       body.executedDate = checkinDate.value;
     }
@@ -602,7 +659,7 @@ function submitCheckin(plan) {
       if (isCnFund(plan.symbol)) {
         body.navDate = checkinFetchedQuote.value?.date || computeExpectedNavDate(checkinTiming.value, checkinDate.value);
       }
-    } else if (isCnFund(plan.symbol)) {
+    } else if (isCnFund(plan.symbol) && checkinSide.value !== 'sell') {
       body.tradeTiming = checkinTiming.value;
       body.navDate = computeExpectedNavDate(checkinTiming.value, checkinDate.value);
     }
@@ -616,13 +673,14 @@ function submitCheckin(plan) {
     if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
     checkinPlanId.value = null;
     if (data.execution.shares > 0) refreshQuotesForPricedHoldings();
+    const actionLabel = data.execution.side === 'sell' ? '卖出' : '买入';
     if (data.execution.shares) {
-      return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}（折算 ${sharesFormat.format(data.execution.shares)} 份）。`;
+      return `已记录 ${plan.symbol} 实盘${actionLabel} ${amountFormat.format(data.execution.amount)} ${plan.currency}（折算 ${sharesFormat.format(data.execution.shares)} 份）。`;
     }
     if (data.execution.navDate) {
-      return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}，将于 ${data.execution.navDate} 净值公布后自动补录份额。`;
+      return `已记录 ${plan.symbol} 实盘${actionLabel} ${amountFormat.format(data.execution.amount)} ${plan.currency}，将于 ${data.execution.navDate} 净值公布后自动补录份额。`;
     }
-    return `已记录 ${plan.symbol} 实盘买入 ${amountFormat.format(data.execution.amount)} ${plan.currency}。`;
+    return `已记录 ${plan.symbol} 实盘${actionLabel} ${amountFormat.format(data.execution.amount)} ${plan.currency}。`;
   }, '无法记录打卡，请稍后重试。');
 }
 
@@ -701,6 +759,55 @@ async function showMoreExecutions() {
   }
 }
 
+async function handleCsvFile(event) {
+  const file = event.target?.files?.[0];
+  if (!file) return;
+  try {
+    csvImportText.value = await file.text();
+  } catch {
+    feedbackArea.value = 'checkins';
+    error.value = '读取 CSV 文件失败。';
+  }
+  event.target.value = '';
+}
+
+async function submitCsvImport() {
+  if (importingCsv.value || pending.value) return;
+  feedbackArea.value = 'checkins';
+  error.value = '';
+  status.value = '';
+  const rows = parseCheckinsCsv(csvImportText.value);
+  if (!rows.length) {
+    error.value = '未解析到有效记录，请按「日期,标的,金额,单价(可选),方向(买入/卖出),备注」格式填写。';
+    return;
+  }
+  importingCsv.value = true;
+  try {
+    const response = await fetch(`${endpoint}/checkins/import`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      error.value = data?.errors?.[0] || data?.error || '批量导入失败，请检查 CSV 格式。';
+      return;
+    }
+    if (Array.isArray(data.executions)) executions.value = data.executions;
+    if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
+    csvImportText.value = '';
+    showCsvImport.value = false;
+    refreshQuotesForPricedHoldings();
+    const skipNote = data.skipped ? `，跳过 ${data.skipped} 条（${data.errors?.[0] || '格式或计划不匹配'}）` : '';
+    status.value = `成功导入 ${data.imported} 条打卡记录${skipNote}。`;
+  } catch {
+    error.value = '批量导入失败，请稍后重试。';
+  } finally {
+    importingCsv.value = false;
+  }
+}
+
 function csvCell(value) {
   const text = String(value ?? '');
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
@@ -722,7 +829,7 @@ async function exportCheckinsCsv() {
         // Fallback to already-loaded records.
       }
     }
-    const header = ['打卡时间', '标的', '实投金额', '币种', '计价日期', '成交单价', '折算份额', '备注'];
+    const header = ['打卡时间', '标的', '实投金额', '币种', '方向', '计价日期', '成交单价', '折算份额', '备注'];
     const lines = [
       header.map(csvCell).join(','),
       ...rows.map(row => [
@@ -730,6 +837,7 @@ async function exportCheckinsCsv() {
         row.symbol,
         row.amount,
         row.currency,
+        row.side === 'sell' ? '卖出' : '买入',
         row.navDate ?? '',
         row.unitPrice ?? '',
         row.shares ?? '',
@@ -828,6 +936,75 @@ onMounted(() => {
         </div>
       </section>
 
+      <section v-if="portfolioDashboard.hasValuation" class="plans-panel plans-pnl-panel" aria-labelledby="pnl-dashboard-title">
+        <div class="plans-checkins-head">
+          <h2 id="pnl-dashboard-title">实盘收益总览</h2>
+          <span class="sub">折人民币参考汇率 1 USD ≈ ¥{{ portfolioDashboard.fxRate.toFixed(2) }}</span>
+        </div>
+        <div class="plans-overview">
+          <div>
+            <small>估算总市值（折人民币）</small>
+            <strong>¥{{ amountFormat.format(portfolioDashboard.totalMarketValueCny) }}</strong>
+            <span class="sub">
+              <template v-if="portfolioDashboard.byCurrency.CNY.value > 0">¥{{ amountFormat.format(portfolioDashboard.byCurrency.CNY.value) }}</template>
+              <template v-if="portfolioDashboard.byCurrency.CNY.value > 0 && portfolioDashboard.byCurrency.USD.value > 0"> + </template>
+              <template v-if="portfolioDashboard.byCurrency.USD.value > 0">${{ amountFormat.format(portfolioDashboard.byCurrency.USD.value) }}</template>
+            </span>
+          </div>
+          <div>
+            <small>累计总盈亏（含已落袋）</small>
+            <strong :class="portfolioDashboard.totalPnlCny >= 0 ? 'pnl-up' : 'pnl-down'">
+              {{ portfolioDashboard.totalPnlCny >= 0 ? '+' : '' }}¥{{ amountFormat.format(portfolioDashboard.totalPnlCny) }}
+              <template v-if="portfolioDashboard.totalReturnPct != null">
+                ({{ portfolioDashboard.totalReturnPct >= 0 ? '+' : '' }}{{ portfolioDashboard.totalReturnPct.toFixed(2) }}%)
+              </template>
+            </strong>
+            <span v-if="portfolioDashboard.totalRealizedCny !== 0" class="sub">
+              其中已落袋 {{ portfolioDashboard.totalRealizedCny >= 0 ? '+' : '' }}¥{{ amountFormat.format(portfolioDashboard.totalRealizedCny) }}
+            </span>
+          </div>
+          <div v-if="portfolioDashboard.dailyPnlCny != null">
+            <small>最新交易日单日盈亏</small>
+            <strong :class="portfolioDashboard.dailyPnlCny >= 0 ? 'pnl-up' : 'pnl-down'">
+              {{ portfolioDashboard.dailyPnlCny >= 0 ? '+' : '' }}¥{{ amountFormat.format(portfolioDashboard.dailyPnlCny) }}
+            </strong>
+          </div>
+          <div v-if="portfolioDashboard.xirrPct != null">
+            <small>实盘年化收益率（XIRR）</small>
+            <strong :class="portfolioDashboard.xirrPct >= 0 ? 'pnl-up' : 'pnl-down'">
+              {{ portfolioDashboard.xirrPct >= 0 ? '+' : '' }}{{ portfolioDashboard.xirrPct.toFixed(2) }}%
+            </strong>
+          </div>
+        </div>
+
+        <div v-if="portfolioDashboard.holdings.length" class="plans-holdings">
+          <div v-for="item in portfolioDashboard.holdings" :key="item.planId" class="plans-holding-row">
+            <div class="plans-holding-head">
+              <span><strong>{{ item.symbol }}</strong> <span class="sub">占比 {{ item.weightPct.toFixed(1) }}%</span></span>
+              <span class="plans-ledger-line">
+                <template v-if="item.marketValue != null">
+                  {{ amountFormat.format(item.marketValue) }} {{ item.currency }}
+                </template>
+                <strong v-if="item.unrealized != null" :class="item.unrealized >= 0 ? 'pnl-up' : 'pnl-down'">
+                  · {{ item.unrealized >= 0 ? '+' : '' }}{{ amountFormat.format(item.unrealized) }}
+                  <template v-if="item.returnPct != null">({{ item.returnPct >= 0 ? '+' : '' }}{{ item.returnPct.toFixed(2) }}%)</template>
+                </strong>
+                <span v-if="item.realized !== 0" class="sub">
+                  · 已落袋 {{ item.realized >= 0 ? '+' : '' }}{{ amountFormat.format(item.realized) }}
+                </span>
+              </span>
+            </div>
+            <div class="plans-bar-track" aria-hidden="true">
+              <div class="plans-bar-fill" :style="{ width: `${Math.min(100, Math.max(2, item.weightPct))}%` }"></div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="portfolioDashboard.equitySeries.length" class="plans-equity-chart">
+          <QuoteChart :series="portfolioDashboard.equitySeries" label="实盘累计净投入与估算总市值走势" axis-title="账户金额" currency="CNY" />
+        </div>
+      </section>
+
       <section class="plans-panel" aria-labelledby="plans-list-title">
         <h2 id="plans-list-title" ref="listHeading" tabindex="-1">我的计划</h2>
         <p v-if="!plans.length">暂无定投计划。</p>
@@ -835,22 +1012,35 @@ onMounted(() => {
           <div class="plans-row">
             <h3 :id="`plan-title-${index}`">{{ plan.symbol }}</h3>
             <span class="plans-badge">{{ plan.active ? '已启用' : '已暂停' }}</span>
+            <span v-if="plan.dipThreshold" class="plans-badge">回撤≥{{ plan.dipThreshold }}% 提示×{{ plan.dipMultiplier || 2 }}</span>
           </div>
           <p>{{ amountFormat.format(plan.amount) }} {{ plan.currency }} · {{ frequencyLabel(plan) }} {{ plan.time }}</p>
           <p v-if="fundsByCode.has(plan.symbol)">{{ fundsByCode.get(plan.symbol).name }}</p>
           <p>下次提醒：<span>{{ nextReminder(plan.nextAt) }}</span></p>
           <p v-if="executionStats.has(plan.id)" class="sub">
             已打卡 {{ executionStats.get(plan.id).count }} 次 · 累计实投 {{ amountFormat.format(executionStats.get(plan.id).total) }} {{ plan.currency }}
+            <template v-if="executionStats.get(plan.id).totalSold > 0">
+              · 累计卖出 {{ amountFormat.format(executionStats.get(plan.id).totalSold) }} {{ plan.currency }}
+            </template>
           </p>
-          <p v-if="executionStats.get(plan.id)?.totalShares > 0" class="sub plans-ledger-line">
-            持仓均价 {{ priceFormat.format(executionStats.get(plan.id).avgCost) }} {{ plan.currency }}
-            · 累计 {{ sharesFormat.format(executionStats.get(plan.id).totalShares) }} 份
-            <template v-if="planValuation(plan)">
-              · 估算市值 {{ amountFormat.format(planValuation(plan).value) }} {{ plan.currency }}
-              · 浮盈亏
-              <strong :class="planValuation(plan).pnl >= 0 ? 'pnl-up' : 'pnl-down'">
-                {{ planValuation(plan).pnl >= 0 ? '+' : '' }}{{ amountFormat.format(planValuation(plan).pnl) }}
-                ({{ planValuation(plan).pct >= 0 ? '+' : '' }}{{ planValuation(plan).pct.toFixed(2) }}%)
+          <p v-if="executionStats.get(plan.id)?.totalShares > 0 || executionStats.get(plan.id)?.realizedPnl" class="sub plans-ledger-line">
+            <template v-if="executionStats.get(plan.id)?.totalShares > 0">
+              持仓均价 {{ priceFormat.format(executionStats.get(plan.id).avgCost) }} {{ plan.currency }}
+              · 累计 {{ sharesFormat.format(executionStats.get(plan.id).totalShares) }} 份
+              <template v-if="planValuation(plan)">
+                · 估算市值 {{ amountFormat.format(planValuation(plan).value) }} {{ plan.currency }}
+                · 浮盈亏
+                <strong :class="planValuation(plan).pnl >= 0 ? 'pnl-up' : 'pnl-down'">
+                  {{ planValuation(plan).pnl >= 0 ? '+' : '' }}{{ amountFormat.format(planValuation(plan).pnl) }}
+                  ({{ planValuation(plan).pct >= 0 ? '+' : '' }}{{ planValuation(plan).pct.toFixed(2) }}%)
+                </strong>
+              </template>
+            </template>
+            <template v-if="executionStats.get(plan.id)?.realizedPnl">
+              <template v-if="executionStats.get(plan.id)?.totalShares > 0"> · </template>
+              已落袋盈亏
+              <strong :class="executionStats.get(plan.id).realizedPnl >= 0 ? 'pnl-up' : 'pnl-down'">
+                {{ executionStats.get(plan.id).realizedPnl >= 0 ? '+' : '' }}{{ amountFormat.format(executionStats.get(plan.id).realizedPnl) }} {{ plan.currency }}
               </strong>
             </template>
           </p>
@@ -862,9 +1052,13 @@ onMounted(() => {
             <button type="button" class="btn" :disabled="pending" @click="askToDelete(plan)">删除</button>
           </div>
           <form v-if="checkinPlanId === plan.id" class="plans-checkin-form" @submit.prevent="submitCheckin(plan)">
-            <label>实投金额 ({{ plan.currency }}) <input v-model="checkinAmount" type="number" step="0.01" min="0.01" max="1000000" required></label>
-            <label>买入日期（默认今天，可选补记历史） <input v-model="checkinDate" type="date" min="2000-01-01" :max="todayBeijingYmd()" required @change="checkinFetchedQuote = null"></label>
-            <div v-if="isCnFund(plan.symbol)" class="plans-field">
+            <div class="plans-row" role="group" aria-label="交易方向">
+              <button type="button" class="btn" :aria-pressed="checkinSide === 'buy'" @click="checkinSide = 'buy'">买入定投</button>
+              <button type="button" class="btn" :aria-pressed="checkinSide === 'sell'" @click="checkinSide = 'sell'">卖出 / 止盈</button>
+            </div>
+            <label>{{ checkinSide === 'sell' ? `卖出金额 (${plan.currency})` : `实投金额 (${plan.currency})` }} <input v-model="checkinAmount" type="number" step="0.01" min="0.01" max="1000000" required></label>
+            <label>{{ checkinSide === 'sell' ? '卖出日期' : '买入日期（默认今天，可选补记历史）' }} <input v-model="checkinDate" type="date" min="2000-01-01" :max="todayBeijingYmd()" required @change="checkinFetchedQuote = null"></label>
+            <div v-if="isCnFund(plan.symbol) && checkinSide === 'buy'" class="plans-field">
               <span class="plans-field-label">买入时段（国内基金按 15:00 区分确认净值日）</span>
               <div class="plans-row" role="group" aria-label="买入时段">
                 <button type="button" class="btn" :aria-pressed="checkinTiming === 'before15'" @click="checkinTiming = 'before15'; checkinFetchedQuote = null">15:00 前买入（当日净值）</button>
@@ -955,6 +1149,19 @@ onMounted(() => {
             </div>
             <p v-if="form.frequency === 'monthly'" id="month-end-note" class="sub">当月没有所选日期时，将在月末提醒。</p>
             <p v-else-if="form.frequency === 'daily'" id="daily-note" class="sub">将在每个美股交易日按北京时间提醒，遇周末和美股休市日自动顺延。</p>
+            <div class="plans-dip-row">
+              <label class="plans-check-inline">
+                <input v-model="form.dipEnabled" type="checkbox">
+                <span>到点推送附带回撤加仓提示</span>
+              </label>
+              <template v-if="form.dipEnabled">
+                <span>距近1年高点回撤达</span>
+                <input v-model="form.dipThreshold" type="number" min="5" max="80" step="1" aria-label="回撤加仓触发阈值百分比" class="plans-mini-input">
+                <span>% 时提示 ×</span>
+                <input v-model="form.dipMultiplier" type="number" min="1.1" max="5" step="0.1" aria-label="回撤加仓倍数" class="plans-mini-input">
+                <span>倍</span>
+              </template>
+            </div>
             <div class="plans-row">
               <button class="btn" type="submit">{{ editing ? '保存修改' : '创建计划' }}</button>
               <button v-if="editing" class="btn" type="button" @click="cancelEdit">取消</button>
@@ -967,7 +1174,7 @@ onMounted(() => {
         </template>
       </section>
 
-      <section v-if="executions.length" class="plans-panel" aria-labelledby="checkins-title">
+      <section v-if="executions.length || plans.length" class="plans-panel" aria-labelledby="checkins-title">
         <div class="plans-checkins-head">
           <h2 id="checkins-title">实盘打卡记录</h2>
           <div class="plans-row">
@@ -978,12 +1185,26 @@ onMounted(() => {
               <option value="all">全部计划</option>
               <option v-for="[id, label] in checkinFilterOptions" :key="id" :value="id">{{ label }}</option>
             </select>
-            <button type="button" class="btn" :disabled="exportingCsv" @click="exportCheckinsCsv">{{ exportingCsv ? '导出中…' : '导出 CSV' }}</button>
+            <button type="button" class="btn" @click="showCsvImport = !showCsvImport">{{ showCsvImport ? '收起导入' : '批量导入 CSV' }}</button>
+            <button v-if="executions.length" type="button" class="btn" :disabled="exportingCsv" @click="exportCheckinsCsv">{{ exportingCsv ? '导出中…' : '导出 CSV' }}</button>
           </div>
         </div>
+        <div v-if="showCsvImport" class="plans-import-box">
+          <p class="sub">每行格式：<code>日期,标的,金额,单价(可选),方向(买入/卖出),备注(可选)</code>，或直接导入本页导出的 CSV 文件（需先建好对应标的的计划）。</p>
+          <div class="plans-row">
+            <label class="btn" style="cursor:pointer">选择 CSV 文件<input type="file" accept=".csv,text/csv,text/plain" style="display:none" @change="handleCsvFile"></label>
+          </div>
+          <textarea v-model="csvImportText" rows="5" aria-label="CSV 批量导入内容" placeholder="2026-10-15,021000,200,1.95,买入,补记历史&#10;2026-11-01,QQQ,500,500,买入,定投"></textarea>
+          <div class="plans-row">
+            <button type="button" class="btn" :disabled="importingCsv || pending" @click="submitCsvImport">{{ importingCsv ? '导入中…' : '开始导入' }}</button>
+            <button type="button" class="btn" @click="showCsvImport = false">取消</button>
+          </div>
+        </div>
+        <p v-if="!executions.length && !showCsvImport" class="sub">暂无打卡记录，可在上方计划卡片点击「已买入打卡」或点「批量导入 CSV」。</p>
         <article v-for="exec in displayedExecutions" :key="exec.id" class="plans-exec-row">
           <div class="plans-row" style="justify-content: space-between;">
             <div>
+              <span v-if="exec.side === 'sell'" class="plans-badge plans-badge-sell">卖出</span>
               <strong>{{ exec.symbol }}</strong> · {{ amountFormat.format(exec.amount) }} {{ exec.currency }}
               <span v-if="exec.unitPrice" class="sub">
                 · 单价 {{ priceFormat.format(exec.unitPrice) }} · {{ sharesFormat.format(exec.shares) }} 份<template v-if="exec.navDate">（{{ exec.navDate }} 净值）</template>
@@ -1067,6 +1288,42 @@ onMounted(() => {
   min-height: 32px;
 }
 .plans-badge { color: var(--text-secondary); font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
+.plans-badge-sell { color: #b64c45; border-color: rgba(182, 76, 69, 0.45); margin-right: 4px; }
+.plans-holdings { display: grid; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.plans-holding-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 13px; margin-bottom: 4px; }
+.plans-bar-track { height: 6px; border-radius: 999px; background: var(--gridline); overflow: hidden; }
+.plans-bar-fill { height: 100%; border-radius: 999px; background: var(--series-1); }
+.plans-equity-chart { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.plans-dip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 12px; font-size: 13px; }
+.plans-check-inline { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.plans-mini-input {
+  width: 68px;
+  font: inherit;
+  background: var(--field);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+.plans-import-box {
+  margin: 10px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+}
+.plans-import-box textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: 13px/1.5 var(--font-mono);
+  background: var(--field);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  resize: vertical;
+}
 .plans-field-label { font-size: 13px; }
 .plans-inline-edit { margin-top: 8px; }
 .plans-inline-edit input {

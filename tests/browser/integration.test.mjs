@@ -16,6 +16,7 @@ function createRealD1() {
     'migrations/0004_execution_price.sql',
     'migrations/0005_watchlist.sql',
     'migrations/0006_execution_nav_date.sql',
+    'migrations/0007_execution_side_and_dip.sql',
   ]) {
     sqlite.exec(fs.readFileSync(file, 'utf8'));
   }
@@ -146,7 +147,18 @@ test('end-to-end integration across real D1, Cron, 5y frequency, cloud watchlist
     ]);
     const csv = fs.readFileSync(await download.path(), 'utf8');
     assert.match(csv, /计价日期,成交单价,折算份额/);
-    assert.match(csv, /QQQ,400,USD,,400,1/);
+    assert.match(csv, /QQQ,400,USD,买入,,400,1/);
+
+    // Verify portfolio P&L dashboard renders after priced checkin
+    await page.getByRole('heading', { name: '实盘收益总览' }).waitFor();
+
+    // Test CSV batch import & sell/take-profit check-in (advance clock slightly so sell is chronologically after buy)
+    currentNow = Date.parse('2026-12-02T09:00:00Z');
+    await page.getByRole('button', { name: '批量导入 CSV' }).click();
+    await page.getByLabel('CSV 批量导入内容').fill('2026-12-02,QQQ,260,520,卖出,止盈一半');
+    await page.getByRole('button', { name: '开始导入' }).click();
+    await page.getByText(/成功导入 1 条打卡记录/).waitFor();
+    await qqqCard.getByText(/已落袋盈亏 \+60 USD/).waitFor();
 
     // Block 1C: Domestic fund 15:00 cutoff + manual sync + Cron auto-backfill
     await page.getByLabel('常用基金').selectOption('021000');
@@ -259,6 +271,13 @@ test('end-to-end integration across real D1, Cron, 5y frequency, cloud watchlist
     await page.locator('#n_mon').dispatchEvent('input');
     const heroText = await page.locator('#hero').innerText();
     assert.ok(heroText && heroText !== '—');
+    // Test A/B plan lock comparison & crisis replay while offline too!
+    await page.locator('#b_lock_a').click();
+    await page.locator('#n_fee').fill('0.2');
+    await page.locator('#n_fee').dispatchEvent('input');
+    await page.locator('#ab_compare').getByText(/期末市值差/).waitFor();
+    await page.locator('#btreplay_presets [data-replay="2000-03"]').click();
+    await page.locator('#btreplay_grid').getByText(/最长水下回本耗时/).waitFor();
     await context.setOffline(false);
 
     assert.deepEqual(pageErrors, []);

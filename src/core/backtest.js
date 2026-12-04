@@ -395,4 +395,125 @@ function btMixPath(d, bt, s, strategy) {
   return out;
 }
 
-export { fxApply, buildMixData, mixStep, mixInitial, runBacktest, btPath, btMixPath };
+function backtestSpecificStart(d, data, startYm, opts) {
+  if (!data || data.err || !Array.isArray(data.closes) || data.closes.length < 2) {
+    return { err: "暂无可用历史数据。" };
+  }
+  var startAbs = absIndexOf(data.start);
+  var reqAbs = absIndexOf(startYm);
+  if (startAbs == null || reqAbs == null) return { err: "起始月份格式无效。" };
+  var s = reqAbs - startAbs;
+  var totalMonths = data.closes.length - 1;
+  if (s < 0 || s >= totalMonths) {
+    return { err: "所选起点超出当前标的历史范围（" + data.start + "～" + data.end + "）。" };
+  }
+  var isMix = !!data.assetRets;
+  var divOn = !!(opts && opts.divOn);
+  var annualYield = (opts && opts.annualYield) || 0;
+  var fee = (opts && opts.fee) || 0;
+  var feeM = fee / 1200;
+  var divM = divOn ? Math.pow(1 + annualYield, 1 / 12) - 1 : 0;
+  var rets = [];
+  if (isMix) {
+    rets = data.returns;
+  } else {
+    for (var i = 0; i < totalMonths; i++) {
+      rets.push(data.closes[i + 1] / data.closes[i] - 1 + divM - feeM);
+    }
+  }
+  var targetMonths = d.yrs * 12;
+  var elapsed = Math.min(targetMonths, rets.length - s);
+  var stopM = d.stop > 0 ? d.stop * 12 : Infinity;
+  var bal = d.lump;
+  var state = isMix ? mixInitial(d.lump, data.weights) : null;
+  var contributed = d.lump;
+  var withdrawn = 0;
+  var flows = [-d.lump];
+  var maxLossPct = 0;
+  var maxLossYm = "";
+  var curUnder = 0;
+  var curUnderStart = "";
+  var longestUnder = 0;
+  var longestStart = "";
+  var longestRecover = "";
+  var stillUnder = false;
+  var series = [{ ym: ymLabel(reqAbs, 0), contributed: contributed, value: bal }];
+
+  for (var mi = 0; mi < elapsed; mi++) {
+    var pay = d.payAt(mi);
+    var take = 0;
+    if (isMix) {
+      var idx = s + mi;
+      var rs = [data.assetRets[0][idx], data.assetRets[1][idx]];
+      var step = mixStep(state.positions, state.cash, rs, data.weights, data.rebal, pay, mi + 1, data.cashRate);
+      state = { positions: step.positions, cash: step.cash };
+      bal = step.value;
+      if (d.stop > 0 && mi >= stopM && d.spend > 0) {
+        var sp = d.spendAt ? d.spendAt(mi) : d.spend;
+        take = mixWithdraw(state, sp);
+        bal -= take;
+      }
+    } else {
+      bal = bal * (1 + rets[s + mi]) + pay;
+      if (d.stop > 0 && mi >= stopM && d.spend > 0) {
+        var sp2 = d.spendAt ? d.spendAt(mi) : d.spend;
+        take = Math.min(bal, sp2);
+        bal -= take;
+      }
+    }
+    contributed += pay;
+    withdrawn += take;
+    flows.push(take - pay);
+    var ym = ymLabel(reqAbs, mi + 1);
+    var tot = bal + withdrawn;
+    if (contributed > 0 && tot < contributed) {
+      var lossPct = (tot - contributed) / contributed;
+      if (lossPct < maxLossPct) {
+        maxLossPct = lossPct;
+        maxLossYm = ym;
+      }
+      if (curUnder === 0) curUnderStart = ym;
+      curUnder += 1;
+    } else {
+      if (curUnder > longestUnder) {
+        longestUnder = curUnder;
+        longestStart = curUnderStart;
+        longestRecover = ym;
+        stillUnder = false;
+      }
+      curUnder = 0;
+      curUnderStart = "";
+    }
+    series.push({ ym: ym, contributed: contributed, value: bal });
+  }
+  if (curUnder > longestUnder) {
+    longestUnder = curUnder;
+    longestStart = curUnderStart;
+    longestRecover = "";
+    stillUnder = true;
+  }
+  flows[flows.length - 1] += bal;
+  var irr = btIRR(flows);
+  var totalVal = bal + withdrawn;
+  return {
+    startYm: ymLabel(reqAbs, 0),
+    endYm: ymLabel(reqAbs, elapsed),
+    elapsedMonths: elapsed,
+    targetMonths: targetMonths,
+    contributed: contributed,
+    value: bal,
+    withdrawn: withdrawn,
+    gain: totalVal - contributed,
+    returnPct: contributed > 0 ? (totalVal - contributed) / contributed * 100 : 0,
+    irr: irr,
+    maxLossPct: maxLossPct * 100,
+    maxLossYm: maxLossYm,
+    longestUnderwaterMonths: longestUnder,
+    longestUnderwaterStartYm: longestStart,
+    longestUnderwaterRecoveryYm: longestRecover,
+    stillUnderwater: stillUnder,
+    series: series,
+  };
+}
+
+export { fxApply, buildMixData, mixStep, mixInitial, runBacktest, btPath, btMixPath, backtestSpecificStart };

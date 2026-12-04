@@ -1,10 +1,23 @@
 <template>
   <!-- 结果 -->
   <div class="card" id="herocard">
-    <div class="k" style="font-size:12px;color:var(--text-secondary)">期末账户市值</div>
+    <div class="card-head" style="margin-bottom:4px">
+      <div class="k" style="font-size:12px;color:var(--text-secondary)">期末账户市值</div>
+      <div class="head-tools">
+        <button class="btn" id="b_lock_a" type="button">锁定为对照方案 A</button>
+        <button class="btn hidden" id="b_clear_a" type="button">清除对照 A</button>
+      </div>
+    </div>
     <div class="hero-val" id="hero">—</div>
     <p class="hero-sub" id="herosub"></p>
     <p class="hero-sub" id="herohist"></p>
+  </div>
+
+  <!-- A/B 方案锁定对比卡（锁定方案 A 后显示） -->
+  <div class="card hidden" id="ab_compare">
+    <h2>A/B 方案对比</h2>
+    <p class="note" id="ab_meta"></p>
+    <div class="dd" id="ab_grid"></div>
   </div>
 
   <div class="tiles">

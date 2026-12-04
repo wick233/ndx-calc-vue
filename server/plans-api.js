@@ -1,6 +1,6 @@
 import { authConfigured, authenticate, completeLogin, endSession, plansOrigin, startLogin } from './plans-auth.js';
 import { barkConfigured } from './bark.js';
-import { backfillPendingNavs, fetchEastmoneyNavList, findNavForDate, isCnFundCode, isValidYmd, resolveFundNavDate } from './fund-nav.js';
+import { backfillPendingNavs, beijingDateParts, beijingDateToMs, fetchEastmoneyNavForDate, isCnFundCode, isValidYmd, resolveFundNavDate } from './fund-nav.js';
 import { anyChannelConfigured, sendNotifications, webhookConfigured } from './notify.js';
 import { nextReminder, normalizePlan } from './plans-schedule.js';
 
@@ -136,9 +136,8 @@ export async function handlePlans(request, env, deps = {}) {
       if (targetDate && !isValidYmd(targetDate)) return error('净值日期格式无效', 400);
       const fetcher = deps.fetcher ?? fetch;
       try {
-        const list = await fetchEastmoneyNavList(code, fetcher, targetDate ? 30 : 1);
-        const { matched, latest } = findNavForDate(list, targetDate);
-        if (!latest) return error('暂未获取到该基金最新净值', 502);
+        const { matched, latest } = await fetchEastmoneyNavForDate(code, targetDate, fetcher);
+        if (!latest && !matched) return error('暂未获取到该基金最新净值', 502);
         if (targetDate && !matched) {
           return reply({
             code,
@@ -244,34 +243,51 @@ export async function handlePlans(request, env, deps = {}) {
         unitPrice = Math.round(rawPrice * 1e6) / 1e6;
         shares = Math.round((amount / unitPrice) * 1e6) / 1e6;
       }
+      const minTs = Date.UTC(2000, 0, 1);
+      const maxTs = now + 86_400_000;
+      const timing = body?.tradeTiming === 'after15' ? 'after15' : body?.tradeTiming === 'before15' ? 'before15' : 'auto';
+      let executedAt = now;
+      if (body?.executedDate !== undefined && body?.executedDate !== '' && body?.executedDate !== null) {
+        if (!isValidYmd(body.executedDate)) return error('买入日期格式无效', 400);
+        const todayYmd = beijingDateParts(now).ymd;
+        if (body.executedDate > todayYmd) return error('买入日期不能晚于今天', 400);
+        if (body.executedDate !== todayYmd) {
+          const hour = timing === 'after15' ? 16 : 14;
+          executedAt = beijingDateToMs(body.executedDate, hour, 0);
+        }
+      } else if (body?.executedAt !== undefined && body?.executedAt !== '' && body?.executedAt !== null) {
+        const parsedTs = Number(body.executedAt);
+        if (!Number.isFinite(parsedTs)) return error('买入时间无效', 400);
+        executedAt = Math.trunc(parsedTs);
+      }
+      if (!Number.isFinite(executedAt) || executedAt < minTs || executedAt > maxTs) return error('买入日期超出有效范围', 400);
       let navDate = null;
       if (body?.navDate !== undefined && body?.navDate !== '' && body?.navDate !== null) {
         if (!isValidYmd(body.navDate)) return error('净值日期格式无效', 400);
         navDate = body.navDate;
       } else if (isCnFundCode(plan.symbol) && unitPrice === null) {
-        const timing = body?.tradeTiming === 'after15' ? 'after15' : body?.tradeTiming === 'before15' ? 'before15' : 'auto';
-        navDate = resolveFundNavDate(now, timing);
+        navDate = resolveFundNavDate(executedAt, timing);
       }
       const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 100) : '';
       const execId = crypto.randomUUID();
       try {
         await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,nav_date,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
-          .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, navDate, note, now).run();
+          .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, navDate, note, executedAt).run();
       } catch {
         try {
           await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,unit_price,shares,note,executed_at) VALUES (?,?,?,?,?,?,?,?,?)')
-            .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, note, now).run();
+            .bind(execId, plan.id, plan.symbol, amount, plan.currency, unitPrice, shares, note, executedAt).run();
           navDate = null;
         } catch (cause) {
           if (unitPrice !== null) throw cause;
           await db.prepare('INSERT INTO plan_executions (id,plan_id,symbol,amount,currency,note,executed_at) VALUES (?,?,?,?,?,?,?)')
-            .bind(execId, plan.id, plan.symbol, amount, plan.currency, note, now).run();
+            .bind(execId, plan.id, plan.symbol, amount, plan.currency, note, executedAt).run();
           navDate = null;
         }
       }
       const executionSummary = await readExecutionSummary(db);
       return reply({
-        execution: publicExecution({ id: execId, plan_id: plan.id, symbol: plan.symbol, amount, currency: plan.currency, unit_price: unitPrice, shares, nav_date: navDate, note, executed_at: now }),
+        execution: publicExecution({ id: execId, plan_id: plan.id, symbol: plan.symbol, amount, currency: plan.currency, unit_price: unitPrice, shares, nav_date: navDate, note, executed_at: executedAt }),
         executionSummary,
       }, 201);
     }

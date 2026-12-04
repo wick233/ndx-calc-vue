@@ -686,3 +686,79 @@ test('domestic fund check-in supports before/after 15:00 cutoff, pending auto-ba
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await card.getByText(/持仓均价 2\.50 CNY/).waitFor();
 }));
+
+test('supports back-entering historical buys for domestic funds and US ETFs with date-matched prices', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const cnId = '77777777-7777-4777-8777-777777777777';
+  const usId = '88888888-8888-4888-8888-888888888888';
+  const plans = [
+    { id: cnId, symbol: '021000', amount: 200, currency: 'CNY', frequency: 'monthly', day: 1, time: '14:30', active: true, nextAt: Date.parse('2027-01-01T06:30:00Z') },
+    { id: usId, symbol: 'QQQ', amount: 500, currency: 'USD', frequency: 'monthly', day: 1, time: '09:00', active: true, nextAt: Date.parse('2027-01-01T01:00:00Z') },
+  ];
+  let executions = [];
+  let executionSummary = [];
+  mockApi(route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/plans' && req.method() === 'GET') {
+      return route.fulfill({ json: { plans, executions, executionSummary, barkConfigured: false } });
+    }
+    if (url.pathname === '/api/plans/fund-nav/021000') {
+      if (url.searchParams.get('date') === '2026-10-15') {
+        return route.fulfill({ json: { code: '021000', matched: true, price: 2, date: '2026-10-15', source: 'eastmoney' } });
+      }
+      return route.fulfill({ json: { code: '021000', matched: true, price: 2.4, date: '2026-12-03', source: 'eastmoney' } });
+    }
+    if (url.pathname === '/api/top100/stock/QQQ') {
+      if (url.searchParams.get('start') === '2026-10-15') {
+        return route.fulfill({ json: { ticker: 'QQQ', bars: [['2026-10-15', 495, 500, 490, 502, 1]] } });
+      }
+      return route.fulfill({ json: { ticker: 'QQQ', bars: [['2026-12-03', 540, 550, 538, 552, 1]] } });
+    }
+    if (req.method() === 'POST' && url.pathname.endsWith('/checkins')) {
+      const plan = plans.find(p => url.pathname.includes(p.id));
+      const body = req.postDataJSON();
+      const shares = body.unitPrice ? Math.round((body.amount / body.unitPrice) * 1e6) / 1e6 : null;
+      const executedAt = body.executedDate ? Date.parse(`${body.executedDate}T06:00:00Z`) : Date.now();
+      const exec = { id: `e-${executions.length + 1}`, planId: plan.id, symbol: plan.symbol, amount: body.amount, currency: plan.currency, unitPrice: body.unitPrice ?? null, shares, navDate: body.navDate ?? null, note: body.note || '', executedAt };
+      executions = [exec, ...executions];
+      executionSummary = [
+        ...executionSummary.filter(s => s.planId !== plan.id),
+        { planId: plan.id, count: 1, totalAmount: body.amount, pricedCount: 1, pricedAmount: body.amount, totalShares: shares, avgCost: body.unitPrice },
+      ];
+      return route.fulfill({ status: 201, json: { execution: exec, executionSummary } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`${origin}/plans`);
+  // 1. Historical domestic fund buy
+  const cnCard = page.getByRole('article', { name: '021000' });
+  await cnCard.getByRole('button', { name: '已买入打卡' }).click();
+  await cnCard.getByLabel(/买入日期/).fill('2026-10-15');
+  await cnCard.getByRole('button', { name: '15:00 前买入（当日净值）' }).click();
+  await cnCard.getByRole('button', { name: '取该日净值' }).click();
+  await cnCard.getByText('已匹配单位净值 2.00（2026-10-15）').waitFor();
+  await cnCard.getByRole('button', { name: '确认打卡' }).click();
+  // Latest live NAV (2.4) should NOT have been overwritten by historical 2.0 -> 100 shares * 2.4 = 240 (+20%)
+  await cnCard.getByText(/持仓均价 2\.00 CNY/).waitFor();
+  await cnCard.getByText(/估算市值 240 CNY/).waitFor();
+  await cnCard.getByText(/\+40 \(\+20\.00%\)/).waitFor();
+
+  // 2. Historical US ETF buy
+  const usCard = page.getByRole('article', { name: 'QQQ' });
+  await usCard.getByRole('button', { name: '已买入打卡' }).click();
+  await usCard.getByLabel(/买入日期/).fill('2026-10-15');
+  await usCard.getByRole('button', { name: '取该日收盘价' }).click();
+  await usCard.getByText('已匹配收盘价 500.00（2026-10-15）').waitFor();
+  await usCard.getByRole('button', { name: '确认打卡' }).click();
+  await usCard.getByText(/持仓均价 500\.00 USD/).waitFor();
+  await usCard.getByText(/估算市值 550 USD/).waitFor();
+  await usCard.getByText(/\+50 \(\+10\.00%\)/).waitFor();
+
+  const cnPost = requests.find(r => r.method === 'POST' && r.path.includes(cnId));
+  assert.equal(cnPost.body.executedDate, '2026-10-15');
+  assert.equal(cnPost.body.unitPrice, 2);
+  const usPost = requests.find(r => r.method === 'POST' && r.path.includes(usId));
+  assert.equal(usPost.body.executedDate, '2026-10-15');
+  assert.equal(usPost.body.unitPrice, 500);
+}));

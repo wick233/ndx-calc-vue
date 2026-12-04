@@ -26,14 +26,19 @@ export function beijingDateParts(ms = Date.now()) {
   return { year, month, day, dow, hour, minute, ymd: `${year}-${pad(month)}-${pad(day)}` };
 }
 
-export function resolveFundNavDate(ms = Date.now(), timing = 'auto') {
-  const bj = beijingDateParts(ms);
-  const effectiveTiming = timing === 'before15' || timing === 'after15'
-    ? timing
-    : (bj.hour >= 15 ? 'after15' : 'before15');
-  let cursor = Date.UTC(bj.year, bj.month - 1, bj.day);
+export function shiftYmd(ymd, days) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const pad = n => String(n).padStart(2, '0');
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+
+export function resolveNavDateFromYmd(ymd, timing = 'before15') {
+  if (!isValidYmd(ymd)) return null;
+  const [y, m, d] = ymd.split('-').map(Number);
+  let cursor = Date.UTC(y, m - 1, d);
   const dow = new Date(cursor).getUTCDay();
-  if (effectiveTiming === 'after15' && dow >= 1 && dow <= 5) {
+  if (timing === 'after15' && dow >= 1 && dow <= 5) {
     cursor += DAY;
   }
   while (new Date(cursor).getUTCDay() === 0 || new Date(cursor).getUTCDay() === 6) {
@@ -44,10 +49,27 @@ export function resolveFundNavDate(ms = Date.now(), timing = 'auto') {
   return `${out.getUTCFullYear()}-${pad(out.getUTCMonth() + 1)}-${pad(out.getUTCDate())}`;
 }
 
-export async function fetchEastmoneyNavList(code, fetcher = fetch, pageSize = 30) {
+export function beijingDateToMs(ymd, hour = 14, minute = 0) {
+  if (!isValidYmd(ymd)) return null;
+  const [y, m, d] = ymd.split('-').map(Number);
+  return Date.UTC(y, m - 1, d, hour, minute, 0, 0) - BEIJING_OFFSET;
+}
+
+export function resolveFundNavDate(ms = Date.now(), timing = 'auto') {
+  const bj = beijingDateParts(ms);
+  const effectiveTiming = timing === 'before15' || timing === 'after15'
+    ? timing
+    : (bj.hour >= 15 ? 'after15' : 'before15');
+  return resolveNavDateFromYmd(bj.ymd, effectiveTiming);
+}
+
+export async function fetchEastmoneyNavList(code, fetcher = fetch, pageSize = 30, range = null) {
   if (!isCnFundCode(code)) return [];
+  let url = `https://api.fund.eastmoney.com/f10/lsjz?fundCode=${code}&pageIndex=1&pageSize=${pageSize}`;
+  if (range?.startDate && isValidYmd(range.startDate)) url += `&startDate=${range.startDate}`;
+  if (range?.endDate && isValidYmd(range.endDate)) url += `&endDate=${range.endDate}`;
   const response = await fetcher(
-    `https://api.fund.eastmoney.com/f10/lsjz?fundCode=${code}&pageIndex=1&pageSize=${pageSize}`,
+    url,
     {
       headers: {
         Referer: 'https://fundf10.eastmoney.com/',
@@ -72,6 +94,22 @@ export async function fetchEastmoneyNavList(code, fetcher = fetch, pageSize = 30
   }
   items.sort((a, b) => a.date.localeCompare(b.date));
   return items;
+}
+
+export async function fetchEastmoneyNavForDate(code, targetDate, fetcher = fetch) {
+  const recent = await fetchEastmoneyNavList(code, fetcher, targetDate ? 30 : 1);
+  if (!targetDate) return findNavForDate(recent, '');
+  const latest = recent.at(-1) || null;
+  if (recent.length && targetDate >= recent[0].date) {
+    return findNavForDate(recent, targetDate);
+  }
+  // Historical date older than the latest 30 trading days: query a targeted 20-day window.
+  const historic = await fetchEastmoneyNavList(code, fetcher, 20, {
+    startDate: targetDate,
+    endDate: shiftYmd(targetDate, 20),
+  });
+  const { matched } = findNavForDate(historic, targetDate);
+  return { matched, latest: latest || historic.at(-1) || null };
 }
 
 export function findNavForDate(list, targetDate = '') {
@@ -116,7 +154,18 @@ export async function backfillPendingNavs(db, nowMs = Date.now(), fetcher = fetc
     }
     if (!list.length) continue;
     for (const row of pendingRows) {
-      const { matched } = findNavForDate(list, row.nav_date);
+      let { matched } = findNavForDate(list, row.nav_date);
+      if (!matched && row.nav_date < list[0].date) {
+        try {
+          const historic = await fetchEastmoneyNavList(symbol, fetcher, 20, {
+            startDate: row.nav_date,
+            endDate: shiftYmd(row.nav_date, 20),
+          });
+          matched = findNavForDate(historic, row.nav_date).matched;
+        } catch {
+          matched = null;
+        }
+      }
       if (!matched) continue;
       const unitPrice = Math.round(matched.price * 1e6) / 1e6;
       const shares = Math.round((Number(row.amount) / unitPrice) * 1e6) / 1e6;

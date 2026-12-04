@@ -39,9 +39,11 @@ const loginUrl = ref('');
 const editing = ref(null);
 const checkinPlanId = ref(null);
 const checkinAmount = ref('');
+const checkinDate = ref('');
 const checkinPrice = ref('');
 const checkinTiming = ref('before15');
 const checkinNote = ref('');
+const checkinFetchedQuote = ref(null);
 const editingExecId = ref(null);
 const editingExecPrice = ref('');
 const syncingPendingNav = ref(false);
@@ -62,22 +64,41 @@ const pendingNavCount = computed(() => executions.value.filter(row => !row.unitP
 
 function beijingNowParts(ms = Date.now()) {
   const shifted = new Date(ms + 8 * 3_600_000);
+  const pad = n => String(n).padStart(2, '0');
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
   return {
-    year: shifted.getUTCFullYear(),
-    month: shifted.getUTCMonth() + 1,
-    day: shifted.getUTCDate(),
+    year,
+    month,
+    day,
     dow: shifted.getUTCDay(),
     hour: shifted.getUTCHours(),
+    ymd: `${year}-${pad(month)}-${pad(day)}`,
   };
+}
+
+function todayBeijingYmd() {
+  return beijingNowParts().ymd;
+}
+
+function shiftYmd(ymd, days) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const pad = n => String(n).padStart(2, '0');
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
 }
 
 function defaultTradeTiming(ms = Date.now()) {
   return beijingNowParts(ms).hour >= 15 ? 'after15' : 'before15';
 }
 
-function computeExpectedNavDate(timing, ms = Date.now()) {
-  const bj = beijingNowParts(ms);
-  let cursor = Date.UTC(bj.year, bj.month - 1, bj.day);
+const isHistoricalCheckin = computed(() => Boolean(checkinDate.value && checkinDate.value < todayBeijingYmd()));
+
+function computeExpectedNavDate(timing, baseYmd = checkinDate.value) {
+  const ymd = /^\d{4}-\d{2}-\d{2}$/.test(baseYmd || '') ? baseYmd : todayBeijingYmd();
+  const [y, m, d] = ymd.split('-').map(Number);
+  let cursor = Date.UTC(y, m - 1, d);
   const dow = new Date(cursor).getUTCDay();
   if (timing === 'after15' && dow >= 1 && dow <= 5) cursor += 86_400_000;
   while (new Date(cursor).getUTCDay() === 0 || new Date(cursor).getUTCDay() === 6) cursor += 86_400_000;
@@ -473,24 +494,75 @@ function confirmDelete() {
 function openCheckin(plan) {
   checkinPlanId.value = plan.id;
   checkinAmount.value = String(plan.amount);
+  checkinDate.value = todayBeijingYmd();
   checkinTiming.value = defaultTradeTiming();
+  checkinFetchedQuote.value = null;
   checkinPrice.value = !isCnFund(plan.symbol) && quotesBySymbol.value[plan.symbol]?.price
     ? String(quotesBySymbol.value[plan.symbol].price)
     : '';
   checkinNote.value = '';
 }
 
+async function fetchHistoricalClose(symbol, ymd) {
+  if (isCnFund(symbol)) {
+    const response = await fetch(`${endpoint}/fund-nav/${encodeURIComponent(symbol)}?date=${encodeURIComponent(ymd)}`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (data?.matched === false) return { unmatched: true, requestedDate: data.requestedDate || ymd, latestDate: data.latestDate || '' };
+    const price = Number(data?.price);
+    return Number.isFinite(price) && price > 0 ? { price, date: data.date || ymd } : null;
+  }
+  if (!isUsTicker(symbol)) return null;
+  const endYmd = shiftYmd(ymd, 7);
+  const response = await fetch(
+    `/api/top100/stock/${encodeURIComponent(symbol)}?start=${encodeURIComponent(ymd)}&end=${encodeURIComponent(endYmd)}&interval=1d`,
+    { signal: AbortSignal.timeout(10000) },
+  );
+  if (!response.ok) return null;
+  const data = await response.json();
+  const bars = Array.isArray(data?.bars) ? data.bars : [];
+  for (const bar of bars) {
+    const [date, , close] = bar || [];
+    if (Number.isFinite(close) && close > 0) return { price: close, date: date || ymd };
+  }
+  return null;
+}
+
 async function fillLatestPrice(plan) {
   if (fetchingPrice.value) return;
   fetchingPrice.value = true;
+  feedbackArea.value = 'list';
+  error.value = '';
   try {
+    if (isHistoricalCheckin.value) {
+      const targetDate = isCnFund(plan.symbol)
+        ? computeExpectedNavDate(checkinTiming.value, checkinDate.value)
+        : checkinDate.value;
+      const hist = await fetchHistoricalClose(plan.symbol, targetDate);
+      if (hist?.unmatched) {
+        checkinFetchedQuote.value = null;
+        error.value = `${hist.requestedDate} 净值暂未公布（当前最新至 ${hist.latestDate || '未知'}），可留空等待自动补录。`;
+      } else if (hist?.price) {
+        checkinPrice.value = String(hist.price);
+        checkinFetchedQuote.value = { price: hist.price, date: hist.date, isHistorical: true };
+      } else {
+        checkinFetchedQuote.value = null;
+        error.value = `暂未获取到 ${plan.symbol} 在 ${targetDate} 的${isCnFund(plan.symbol) ? '净值' : '收盘价'}，可手动填写。`;
+      }
+      return;
+    }
     const quote = await fetchLatestClose(plan.symbol);
     if (quote?.price) {
       checkinPrice.value = String(quote.price);
+      checkinFetchedQuote.value = null;
     } else {
-      feedbackArea.value = 'list';
       error.value = `暂未获取到 ${plan.symbol} 的最新${isCnFund(plan.symbol) ? '净值' : '收盘价'}，可手动填写。`;
     }
+  } catch {
+    error.value = `暂未获取到 ${plan.symbol} 的${isCnFund(plan.symbol) ? '净值' : '收盘价'}，可手动填写。`;
   } finally {
     fetchingPrice.value = false;
   }
@@ -501,6 +573,12 @@ function submitCheckin(plan) {
   if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) {
     feedbackArea.value = 'list';
     error.value = '请输入有效的实投金额。';
+    return;
+  }
+  const today = todayBeijingYmd();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(checkinDate.value || '') || checkinDate.value > today) {
+    feedbackArea.value = 'list';
+    error.value = '请选择不晚于今天的买入日期。';
     return;
   }
   const rawPrice = String(checkinPrice.value ?? '').trim();
@@ -516,11 +594,17 @@ function submitCheckin(plan) {
   }
   return mutate('list', async () => {
     const body = { amount: amt, note: checkinNote.value.trim() };
+    if (checkinDate.value < today) {
+      body.executedDate = checkinDate.value;
+    }
     if (unitPrice !== undefined) {
       body.unitPrice = unitPrice;
+      if (isCnFund(plan.symbol)) {
+        body.navDate = checkinFetchedQuote.value?.date || computeExpectedNavDate(checkinTiming.value, checkinDate.value);
+      }
     } else if (isCnFund(plan.symbol)) {
       body.tradeTiming = checkinTiming.value;
-      body.navDate = computeExpectedNavDate(checkinTiming.value);
+      body.navDate = computeExpectedNavDate(checkinTiming.value, checkinDate.value);
     }
     const data = await request(`${endpoint}/${encodeURIComponent(plan.id)}/checkins`, {
       method: 'POST',
@@ -528,7 +612,7 @@ function submitCheckin(plan) {
       body: JSON.stringify(body),
     });
     if (!data?.execution?.id) throw new Error();
-    executions.value = [data.execution, ...executions.value];
+    executions.value = [data.execution, ...executions.value].sort((a, b) => (b.executedAt || 0) - (a.executedAt || 0));
     if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
     checkinPlanId.value = null;
     if (data.execution.shares > 0) refreshQuotesForPricedHoldings();
@@ -779,21 +863,27 @@ onMounted(() => {
           </div>
           <form v-if="checkinPlanId === plan.id" class="plans-checkin-form" @submit.prevent="submitCheckin(plan)">
             <label>实投金额 ({{ plan.currency }}) <input v-model="checkinAmount" type="number" step="0.01" min="0.01" max="1000000" required></label>
+            <label>买入日期（默认今天，可选补记历史） <input v-model="checkinDate" type="date" min="2000-01-01" :max="todayBeijingYmd()" required @change="checkinFetchedQuote = null"></label>
             <div v-if="isCnFund(plan.symbol)" class="plans-field">
               <span class="plans-field-label">买入时段（国内基金按 15:00 区分确认净值日）</span>
               <div class="plans-row" role="group" aria-label="买入时段">
-                <button type="button" class="btn" :aria-pressed="checkinTiming === 'before15'" @click="checkinTiming = 'before15'">15:00 前买入（当日净值）</button>
-                <button type="button" class="btn" :aria-pressed="checkinTiming === 'after15'" @click="checkinTiming = 'after15'">15:00 后买入（次交易日净值）</button>
+                <button type="button" class="btn" :aria-pressed="checkinTiming === 'before15'" @click="checkinTiming = 'before15'; checkinFetchedQuote = null">15:00 前买入（当日净值）</button>
+                <button type="button" class="btn" :aria-pressed="checkinTiming === 'after15'" @click="checkinTiming = 'after15'; checkinFetchedQuote = null">15:00 后买入（次交易日净值）</button>
               </div>
-              <span class="sub">预计确认净值日：{{ computeExpectedNavDate(checkinTiming) }}。留空下方单价将由系统在净值公布后自动补录。</span>
+              <span class="sub">预计确认净值日：{{ computeExpectedNavDate(checkinTiming, checkinDate) }}。留空下方单价将由系统在净值公布后自动补录。</span>
             </div>
             <div class="plans-field">
-              <label :for="`checkin-price-${plan.id}`">成交单价 / 净值（可选{{ isCnFund(plan.symbol) ? '，当天买入建议留空等待自动补录' : '，用于计算均价与浮盈亏' }}）</label>
+              <label :for="`checkin-price-${plan.id}`">成交单价 / 净值（可选{{ isCnFund(plan.symbol) && !isHistoricalCheckin ? '，当天买入建议留空等待自动补录' : '，用于计算均价与浮盈亏' }}）</label>
               <div class="plans-row">
                 <input :id="`checkin-price-${plan.id}`" v-model="checkinPrice" type="number" step="any" min="0.0001" max="1000000" placeholder="如：512.30 或 2.3427" style="flex:1;min-width:140px">
-                <button v-if="isQuoteFetchable(plan.symbol)" type="button" class="btn" :disabled="fetchingPrice || pending" @click="fillLatestPrice(plan)">{{ fetchingPrice ? '获取中…' : isCnFund(plan.symbol) ? '取最新净值' : '取最新收盘价' }}</button>
+                <button v-if="isQuoteFetchable(plan.symbol)" type="button" class="btn" :disabled="fetchingPrice || pending" @click="fillLatestPrice(plan)">
+                  {{ fetchingPrice ? '获取中…' : isHistoricalCheckin ? (isCnFund(plan.symbol) ? '取该日净值' : '取该日收盘价') : (isCnFund(plan.symbol) ? '取最新净值' : '取最新收盘价') }}
+                </button>
               </div>
-              <span v-if="quotesBySymbol[plan.symbol]?.date" class="sub">
+              <span v-if="checkinFetchedQuote" class="sub">
+                已匹配{{ isCnFund(plan.symbol) ? '单位净值' : '收盘价' }} {{ priceFormat.format(checkinFetchedQuote.price) }}（{{ checkinFetchedQuote.date }}）
+              </span>
+              <span v-else-if="!isHistoricalCheckin && quotesBySymbol[plan.symbol]?.date" class="sub">
                 参考{{ isCnFund(plan.symbol) ? '单位净值' : '收盘价' }} {{ priceFormat.format(quotesBySymbol[plan.symbol].price) }}（{{ quotesBySymbol[plan.symbol].date }}）
               </span>
               <span v-if="previewShares != null" class="sub">预计折算 {{ sharesFormat.format(previewShares) }} 份</span>

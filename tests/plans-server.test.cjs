@@ -307,3 +307,46 @@ test('Domestic fund 15:00 cutoff resolves navDate and auto-backfills via API, Cr
   assert.equal(patched.execution.shares, 50);
   assert.equal(patched.executionSummary[0].totalShares, 150);
 });
+
+test('Historical check-ins persist executedDate, reject future dates, and fetch historical Eastmoney NAV', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const cfg = { ...env, PLANS_DB: db() };
+  const calls = [];
+  const fetcher = async url => {
+    calls.push(String(url));
+    if (String(url).includes('startDate=2026-10-15')) {
+      return Response.json({ Data: { LSJZList: [{ FSRQ: '2026-10-15', DWJZ: '1.8500', JZZZL: '0.40' }] }, ErrCode: 0 });
+    }
+    return Response.json({ Data: { LSJZList: [{ FSRQ: '2026-12-01', DWJZ: '2.1200', JZZZL: '0.60' }] }, ErrCode: 0 });
+  };
+  const deps = { authenticate: async () => true, now: () => Date.parse('2026-12-02T06:00:00Z'), fetcher };
+  const { plan: p } = await (await handlePlans(
+    request('/api/plans', 'POST', { symbol: '021000', amount: 200, currency: 'CNY', frequency: 'monthly', day: 1, time: '14:00' }),
+    cfg,
+    deps,
+  )).json();
+
+  // Future date rejected
+  const futureRes = await handlePlans(request(`/api/plans/${p.id}/checkins`, 'POST', { amount: 200, executedDate: '2026-12-05' }), cfg, deps);
+  assert.equal(futureRes.status, 400);
+
+  // Historical date older than recent 30 trading days fetches targeted Eastmoney window
+  const navRes = await handlePlans(request('/api/plans/fund-nav/021000?date=2026-10-15'), cfg, deps);
+  assert.equal(navRes.status, 200);
+  const navBody = await navRes.json();
+  assert.equal(navBody.matched, true);
+  assert.equal(navBody.date, '2026-10-15');
+  assert.equal(navBody.price, 1.85);
+  assert.ok(calls.some(u => u.includes('startDate=2026-10-15&endDate=2026-11-04')));
+
+  // Historical check-in stores Beijing date timestamp (2026-10-15 16:00 Beijing = 08:00Z for after15) and resolves navDate 2026-10-16
+  const histRes = await handlePlans(
+    request(`/api/plans/${p.id}/checkins`, 'POST', { amount: 200, executedDate: '2026-10-15', tradeTiming: 'after15' }),
+    cfg,
+    deps,
+  );
+  assert.equal(histRes.status, 201);
+  const { execution } = await histRes.json();
+  assert.equal(execution.executedAt, Date.parse('2026-10-15T08:00:00Z'));
+  assert.equal(execution.navDate, '2026-10-16');
+});

@@ -1,7 +1,7 @@
 import { absIndexOf, ymLabel, endAbs } from './core/calendar.js';
 import { fxApply, buildMixData, runBacktest, btPath, btMixPath, backtestSpecificStart } from './core/backtest.js';
 import { NDX_START, NDX_END, NDX_CLOSE, SPX_START, SPX_END, SPX_CLOSE } from './data/fallback.js';
-import { storePlanDraft } from './data/market-plan.js';
+import { storePlanDraft, consumeCalcDraft } from './data/market-plan.js';
 
 // 过渡层：Vue 管理页面结构；尚未迁移的交互与图表在组件挂载后初始化。
 export function mountCalculator() {
@@ -1916,6 +1916,21 @@ export function mountCalculator() {
     var now = new Date();
     SIMPLE.start.value = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0");
     loadState();
+    var calcDraft = consumeCalcDraft();
+    if (calcDraft) {
+      if (calcDraft.frequency && Object.hasOwn(frequencies, calcDraft.frequency)) {
+        SIMPLE.frequency.value = calcDraft.frequency;
+        syncContributionControls();
+      }
+      if (Number.isFinite(calcDraft.lump) && calcDraft.lump >= 0) el.lump.n.value = String(Math.round(calcDraft.lump));
+      if (Number.isFinite(calcDraft.amount) && calcDraft.amount > 0) el.mon.n.value = String(Math.round(calcDraft.amount * 100) / 100);
+      if (Number.isFinite(calcDraft.rate)) el.rate.n.value = String(calcDraft.rate);
+      if (Number.isFinite(calcDraft.fee)) el.fee.n.value = String(calcDraft.fee);
+      if (Number.isFinite(calcDraft.yrs)) el.yrs.n.value = String(Math.round(calcDraft.yrs));
+      if (calcDraft.idx && IDX[calcDraft.idx]) SIMPLE.btidx.value = calcDraft.idx;
+      stages = [];
+      renderStageRows();
+    }
     syncSegControls();
     // 滑块与数字框对齐(存档值可能超滑块量程)
     FIELDS.forEach(function (k) {

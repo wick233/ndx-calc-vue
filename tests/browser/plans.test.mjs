@@ -762,3 +762,46 @@ test('supports back-entering historical buys for domestic funds and US ETFs with
   assert.equal(usPost.body.executedDate, '2026-10-15');
   assert.equal(usPost.body.unitPrice, 500);
 }));
+
+test('supports editing monthly budget bidirectionally, QDII limit warning, live projection, and jumping back to calculator', () => withPage(async ({ page, origin, mockApi }) => {
+  const planId = '99999999-9999-4999-8999-999999999999';
+  const plans = [{ id: planId, symbol: '021000', amount: 200, currency: 'CNY', frequency: 'daily', day: 1, time: '14:30', active: true, nextAt: Date.parse('2027-01-01T06:30:00Z') }];
+  const executionSummary = [{ planId, count: 10, totalAmount: 2000, pricedCount: 10, pricedAmount: 2000, totalShares: 1000, avgCost: 2, realizedPnl: 0 }];
+  mockApi(route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/plans') return route.fulfill({ json: { plans, executions: [], executionSummary, barkConfigured: false } });
+    if (url.pathname === '/api/plans/fund-nav/021000') return route.fulfill({ json: { code: '021000', matched: true, price: 2.5, date: '2026-12-03', source: 'eastmoney' } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`${origin}/plans`);
+  // Top overview shows 10-year long-term projection for all active plans
+  await page.getByText('坚持 10 年预计总资产').waitFor();
+
+  const card = page.getByRole('article', { name: '021000' });
+  await card.getByRole('button', { name: '编辑' }).click();
+  const monthlyInput = page.getByLabel('等效月定投预算');
+  const amountInput = page.getByLabel('每次金额');
+  assert.equal(await monthlyInput.inputValue(), '4200');
+
+  // Raise monthly budget above 021000 daily limit (200 * 21 = 4200) -> triggers QDII limit warning!
+  await monthlyInput.fill('5000');
+  assert.equal(await amountInput.inputValue(), '238.1');
+  await page.getByText(/已超过 021000 单日限额（200 元）/).waitFor();
+
+  // Lower back to 3150/month -> daily 150, warning disappears
+  await monthlyInput.fill('3150');
+  assert.equal(await amountInput.inputValue(), '150');
+  assert.equal(await page.getByText(/已超过 021000 单日限额/).count(), 0);
+
+  // Switch preview horizon to 20 years and jump to calculator
+  await page.getByRole('button', { name: '20年' }).click();
+  await page.getByText('20 年后预计市值').waitFor();
+  await page.getByRole('link', { name: /带入计算器看完整历史回测/ }).click();
+  await page.waitForFunction(() => document.getElementById('btgrid')?.children.length > 0);
+  assert.equal(await page.locator('#s_frequency').inputValue(), 'daily');
+  assert.equal(await page.locator('#n_mon').inputValue(), '150');
+  assert.equal(await page.locator('#n_fee').inputValue(), '0.75');
+  assert.equal(await page.locator('#n_yrs').inputValue(), '20');
+  assert.equal(await page.locator('#n_lump').inputValue(), '2500'); // 1000 shares * 2.5 NAV!
+}));

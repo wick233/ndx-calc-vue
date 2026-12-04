@@ -2,10 +2,19 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import FundDisclosure from './FundDisclosure.vue';
 import QuoteChart from './QuoteChart.vue';
+import {
+  extractFundDailyLimit,
+  fromMonthlyEquivalent,
+  loadCalculatorDefaults,
+  mapSymbolToCalcIdx,
+  projectPlanCompounding,
+  resolvePlanFeePct,
+  toMonthlyEquivalent,
+} from '../core/plan-projection.js';
 import { computePortfolioDashboard, latestUsdCnyRate, parseCheckinsCsv } from '../core/portfolio-stats.js';
 import { useTheme } from '../core/theme.js';
 import { fundPresets } from '../data/fund-disclosures.js';
-import { consumePlanDraft, consumePlanSelection, parsePlanSymbol, storePlanSelection } from '../data/market-plan.js';
+import { consumePlanDraft, consumePlanSelection, parsePlanSymbol, storeCalcDraft, storePlanSelection } from '../data/market-plan.js';
 
 const { toggleLabel, toggleTheme } = useTheme();
 const endpoint = '/api/plans';
@@ -60,9 +69,48 @@ const listHeading = ref(null);
 const newPlan = () => ({ symbol: '', amount: '', currency: 'USD', frequency: 'monthly', day: 1, time: '09:00', dipEnabled: false, dipThreshold: '15', dipMultiplier: '2' });
 const form = ref(newPlan());
 const previousFrequency = ref('monthly');
+const monthlyBudgetInput = ref('');
+const calcDefaults = loadCalculatorDefaults();
+const previewRate = ref(String(calcDefaults.rate));
+const previewYears = ref(10);
+const includeCurrentHolding = ref(true);
 
 const selectedFund = computed(() => fundsByCode.get(form.value.symbol.trim()));
 const anyNotifyConfigured = computed(() => barkConfigured.value || webhookConfigured.value);
+
+function syncMonthlyBudgetFromAmount() {
+  const amt = Number(String(form.value.amount ?? '').trim());
+  if (!Number.isFinite(amt) || amt <= 0) {
+    monthlyBudgetInput.value = '';
+    return;
+  }
+  monthlyBudgetInput.value = String(toMonthlyEquivalent(amt, form.value.frequency));
+}
+
+function onAmountInput() {
+  syncMonthlyBudgetFromAmount();
+}
+
+function onMonthlyBudgetInput(event) {
+  const raw = String(event?.target?.value ?? monthlyBudgetInput.value ?? '').trim();
+  monthlyBudgetInput.value = raw;
+  const monthly = Number(raw);
+  if (!Number.isFinite(monthly) || monthly <= 0) {
+    form.value.amount = '';
+    return;
+  }
+  const perPeriod = fromMonthlyEquivalent(monthly, form.value.frequency);
+  form.value.amount = perPeriod > 0 ? String(perPeriod) : '';
+}
+
+function formatCompactMoney(value, currency) {
+  const sign = value < 0 ? '-' : '';
+  const abs = Math.abs(value);
+  const sym = currency === 'USD' ? '$' : '¥';
+  if (currency === 'CNY' && abs >= 1e8) return `${sign}${sym}${(abs / 1e8).toFixed(2)} 亿`;
+  if (currency === 'CNY' && abs >= 1e4) return `${sign}${sym}${(abs / 1e4).toFixed(abs >= 1e6 ? 0 : 1)} 万`;
+  return `${sign}${sym}${amountFormat.format(Math.round(abs))}`;
+}
 const isUsTicker = symbol => /^[A-Z][A-Z0-9.-]{0,11}$/.test(symbol);
 const isCnFund = symbol => /^\d{6}$/.test(symbol);
 const isQuoteFetchable = symbol => isUsTicker(symbol) || isCnFund(symbol);
@@ -180,6 +228,89 @@ const portfolioDashboard = computed(() => computePortfolioDashboard({
   fxRate: latestUsdCnyRate(typeof window !== 'undefined' ? window.FX_DATA : null),
 }));
 
+const portfolioLongTermProjection = computed(() => {
+  if (!portfolioOverview.value) return null;
+  const fx = portfolioDashboard.value.fxRate;
+  const monthlyCny = portfolioOverview.value.monthlyByCurrency.CNY + portfolioOverview.value.monthlyByCurrency.USD * fx;
+  const currentCny = portfolioDashboard.value.totalMarketValueCny || 0;
+  if (!(monthlyCny > 0) && !(currentCny > 0)) return null;
+  const rate = Number(previewRate.value);
+  const validRate = Number.isFinite(rate) && rate >= -10 && rate <= 30 ? rate : 12;
+  return projectPlanCompounding({
+    lump: currentCny,
+    monthly: monthlyCny,
+    annualRatePct: validRate,
+    feePct: calcDefaults.fee,
+    years: 10,
+  });
+});
+
+const editingHoldingValue = computed(() => {
+  if (!editing.value) return 0;
+  const val = planValuation(editing.value);
+  if (val && val.value > 0) return val.value;
+  const stat = executionStats.value.get(editing.value.id);
+  return stat?.pricedAmount > 0 ? stat.pricedAmount : (stat?.total || 0);
+});
+
+const formFeePct = computed(() => resolvePlanFeePct(form.value.symbol, fundPresets, calcDefaults.fee));
+
+const fundLimitWarning = computed(() => {
+  const fund = selectedFund.value;
+  if (!fund) return '';
+  const dailyLimit = extractFundDailyLimit(fund);
+  if (!dailyLimit) return '';
+  const perBuy = Number(String(form.value.amount ?? '').trim());
+  if (!Number.isFinite(perBuy) || perBuy <= 0) return '';
+  if (perBuy <= dailyLimit) return '';
+  const maxMonthly = Math.round(dailyLimit * 21);
+  return `单次定投 ${amountFormat.format(perBuy)} 元已超过 ${fund.code} 单日限额（${amountFormat.format(dailyLimit)} 元）；按每月约 21 个交易日计，单账户月上限约 ${amountFormat.format(maxMonthly)} 元，建议调低预算或拆分为每日定投/多只基金。`;
+});
+
+const formProjection = computed(() => {
+  const perBuy = Number(String(form.value.amount ?? '').trim());
+  const monthly = Number.isFinite(perBuy) && perBuy > 0 ? toMonthlyEquivalent(perBuy, form.value.frequency) : 0;
+  const lump = editing.value && includeCurrentHolding.value ? editingHoldingValue.value : 0;
+  if (!(monthly > 0) && !(lump > 0)) return null;
+  const rate = Number(previewRate.value);
+  const annualRatePct = Number.isFinite(rate) && rate >= -10 && rate <= 30 ? rate : 12;
+  const feePct = formFeePct.value;
+  const main = projectPlanCompounding({ lump, monthly, annualRatePct, feePct, years: previewYears.value });
+  const horizons = [5, 10, 20].map(years => projectPlanCompounding({ lump, monthly, annualRatePct, feePct, years }));
+  return { lump, monthly, annualRatePct, feePct, main, horizons };
+});
+
+function sendFormToCalculator() {
+  const perBuy = Number(String(form.value.amount ?? '').trim());
+  const lump = editing.value && includeCurrentHolding.value ? editingHoldingValue.value : 0;
+  const rate = Number(previewRate.value);
+  storeCalcDraft({
+    lump: Math.round(lump),
+    amount: Number.isFinite(perBuy) && perBuy > 0 ? perBuy : 1000,
+    frequency: form.value.frequency,
+    rate: Number.isFinite(rate) && rate >= -10 && rate <= 30 ? rate : 12,
+    fee: formFeePct.value,
+    yrs: previewYears.value,
+    idx: mapSymbolToCalcIdx(form.value.symbol),
+  });
+}
+
+function sendPlanToCalculator(plan) {
+  const val = planValuation(plan);
+  const stat = executionStats.value.get(plan.id);
+  const lump = val?.value > 0 ? val.value : (stat?.pricedAmount > 0 ? stat.pricedAmount : (stat?.total || 0));
+  const rate = Number(previewRate.value);
+  storeCalcDraft({
+    lump: Math.round(lump),
+    amount: Number(plan.amount) || 1000,
+    frequency: plan.frequency,
+    rate: Number.isFinite(rate) && rate >= -10 && rate <= 30 ? rate : 12,
+    fee: resolvePlanFeePct(plan.symbol, fundPresets, calcDefaults.fee),
+    yrs: previewYears.value,
+    idx: mapSymbolToCalcIdx(plan.symbol),
+  });
+}
+
 const portfolioOverview = computed(() => {
   if (!plans.value?.length) return null;
   let activeCount = 0;
@@ -229,6 +360,7 @@ class RequestError extends Error {}
 function resetForm() {
   form.value = newPlan();
   previousFrequency.value = form.value.frequency;
+  monthlyBudgetInput.value = '';
   editing.value = null;
 }
 
@@ -350,12 +482,14 @@ async function loadPlans(feedback = '') {
         day: 1,
       };
       previousFrequency.value = nextFrequency;
+      syncMonthlyBudgetFromAmount();
       if (window.location.search) window.history.replaceState(null, '', '/plans');
       await nextTick();
       symbolField.value?.focus();
     } else if (urlSelection) {
       form.value = { ...newPlan(), symbol: urlSelection.symbol, currency: urlSelection.currency };
       previousFrequency.value = form.value.frequency;
+      syncMonthlyBudgetFromAmount();
       window.history.replaceState(null, '', '/plans');
       await nextTick();
       symbolField.value?.focus();
@@ -409,6 +543,7 @@ async function editPlan(plan) {
     dipMultiplier: plan.dipMultiplier >= 1.1 ? String(plan.dipMultiplier) : '2',
   };
   previousFrequency.value = form.value.frequency;
+  syncMonthlyBudgetFromAmount();
   error.value = '';
   status.value = '';
   await nextTick();
@@ -427,11 +562,15 @@ function changeFrequency() {
   form.value.day = 1;
   if (fromFreq === toFreq) return;
   const amount = Number(form.value.amount.trim());
-  if (!Number.isFinite(amount) || amount <= 0) return;
+  if (!Number.isFinite(amount) || amount <= 0) {
+    syncMonthlyBudgetFromAmount();
+    return;
+  }
   const fromPeriods = periodsPerYear[fromFreq] || 12;
   const toPeriods = periodsPerYear[toFreq] || 12;
   const converted = Math.round(amount * (fromPeriods / toPeriods) * 100) / 100;
   if (converted > 0) form.value.amount = String(converted);
+  syncMonthlyBudgetFromAmount();
 }
 
 function validationError(plan, rawAmount) {
@@ -934,6 +1073,11 @@ onMounted(() => {
             <span v-if="portfolioOverview.investedByCurrency.USD > 0">${{ amountFormat.format(portfolioOverview.investedByCurrency.USD) }}</span>
           </strong>
         </div>
+        <div v-if="portfolioLongTermProjection">
+          <small>坚持 10 年预计总资产</small>
+          <strong>{{ formatCompactMoney(portfolioLongTermProjection.value, 'CNY') }}</strong>
+          <span class="sub">按启用计划 + 现有持仓 · 净年化 {{ portfolioLongTermProjection.netRatePct.toFixed(1) }}%</span>
+        </div>
       </section>
 
       <section v-if="portfolioDashboard.hasValuation" class="plans-panel plans-pnl-panel" aria-labelledby="pnl-dashboard-title">
@@ -1048,6 +1192,7 @@ onMounted(() => {
           <div class="plans-row">
             <button type="button" class="btn" :disabled="pending" @click="openCheckin(plan)">已买入打卡</button>
             <button type="button" class="btn" :disabled="pending" @click="editPlan(plan)">编辑</button>
+            <a class="btn" href="/" @click="sendPlanToCalculator(plan)">测算收益</a>
             <button type="button" class="btn" :disabled="pending" @click="togglePlan(plan)">{{ plan.active ? '暂停' : '恢复' }}</button>
             <button type="button" class="btn" :disabled="pending" @click="askToDelete(plan)">删除</button>
           </div>
@@ -1120,7 +1265,8 @@ onMounted(() => {
                 <FundDisclosure v-if="selectedFund" :key="selectedFund.code" :fund="selectedFund" />
               </div>
               <label>标的代码 <input ref="symbolField" v-model="form.symbol" type="text" required autocapitalize="characters" spellcheck="false" placeholder="如 QQQ 或 021000"></label>
-              <label>每次金额 <input v-model="form.amount" type="text" required inputmode="decimal" placeholder="100.00"></label>
+              <label>每次金额 <input v-model="form.amount" type="text" required inputmode="decimal" placeholder="100.00" @input="onAmountInput"></label>
+              <label v-if="form.frequency !== 'monthly'">等效月定投预算 <input :value="monthlyBudgetInput" type="text" inputmode="decimal" placeholder="如 4000" @input="onMonthlyBudgetInput"></label>
               <div class="plans-field">
                 <label for="plan-currency">币种</label>
                 <select id="plan-currency" v-model="form.currency"><option value="USD">USD 美元</option><option value="CNY">CNY 人民币</option></select>
@@ -1149,6 +1295,58 @@ onMounted(() => {
             </div>
             <p v-if="form.frequency === 'monthly'" id="month-end-note" class="sub">当月没有所选日期时，将在月末提醒。</p>
             <p v-else-if="form.frequency === 'daily'" id="daily-note" class="sub">将在每个美股交易日按北京时间提醒，遇周末和美股休市日自动顺延。</p>
+            <p v-if="fundLimitWarning" class="plans-limit-warn" role="status">{{ fundLimitWarning }}</p>
+
+            <div v-if="formProjection" class="plans-projection-box" aria-label="该计划预计收益预估">
+              <div class="plans-checkins-head">
+                <strong>该计划预计收益（按月复利）</strong>
+                <div class="plans-row">
+                  <label class="plans-check-inline" style="font-size:12px">
+                    <span>预期年化</span>
+                    <input v-model="previewRate" type="number" min="-10" max="30" step="0.5" aria-label="预估预期年化收益率" class="plans-mini-input">
+                    <span>%</span>
+                  </label>
+                  <div class="plans-row" role="group" aria-label="预估年限">
+                    <button v-for="y in [5, 10, 20]" :key="y" type="button" class="btn plans-mini-btn" :aria-pressed="previewYears === y" @click="previewYears = y">{{ y }}年</button>
+                  </div>
+                </div>
+              </div>
+              <p class="sub" style="margin:4px 0">
+                等效月投 {{ amountFormat.format(formProjection.monthly) }} {{ form.currency }} · 基金参考年费率 {{ formProjection.feePct }}% · 净年化 {{ formProjection.main.netRatePct.toFixed(2) }}%
+                <label v-if="editing && editingHoldingValue > 0" class="plans-check-inline" style="margin-left:8px">
+                  <input v-model="includeCurrentHolding" type="checkbox">
+                  <span>计入当前持仓（{{ amountFormat.format(editingHoldingValue) }} {{ form.currency }}）</span>
+                </label>
+              </p>
+              <div class="plans-projection-main">
+                <div>
+                  <small>{{ formProjection.main.years }} 年后预计市值</small>
+                  <strong>{{ formatCompactMoney(formProjection.main.value, form.currency) }}</strong>
+                </div>
+                <div>
+                  <small>累计投入本金</small>
+                  <strong>{{ formatCompactMoney(formProjection.main.principal, form.currency) }}</strong>
+                </div>
+                <div>
+                  <small>预计投资收益</small>
+                  <strong :class="formProjection.main.gain >= 0 ? 'pnl-up' : 'pnl-down'">
+                    {{ formProjection.main.gain >= 0 ? '+' : '' }}{{ formatCompactMoney(formProjection.main.gain, form.currency) }}
+                  </strong>
+                </div>
+                <div>
+                  <small>本金倍数</small>
+                  <strong>{{ formProjection.main.multiple.toFixed(2) }}x</strong>
+                </div>
+              </div>
+              <div class="plans-row plans-projection-foot">
+                <span class="sub">
+                  <template v-for="(item, idx) in formProjection.horizons" :key="item.years">
+                    <template v-if="idx > 0"> · </template>{{ item.years }}年 {{ formatCompactMoney(item.value, form.currency) }}
+                  </template>
+                </span>
+                <a class="btn" href="/" @click="sendFormToCalculator">带入计算器看完整历史回测 →</a>
+              </div>
+            </div>
             <div class="plans-dip-row">
               <label class="plans-check-inline">
                 <input v-model="form.dipEnabled" type="checkbox">
@@ -1305,6 +1503,38 @@ onMounted(() => {
   border-radius: 6px;
   padding: 4px 6px;
 }
+.plans-mini-btn { padding: 3px 8px; font-size: 12px; min-height: 28px; }
+.plans-mini-btn[aria-pressed="true"] {
+  background: var(--text-primary);
+  color: var(--page);
+  border-color: var(--text-primary);
+}
+.plans-limit-warn {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(182, 76, 69, 0.4);
+  background: rgba(182, 76, 69, 0.08);
+  color: #b64c45;
+  font-size: 13px;
+}
+.plans-projection-box {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+}
+.plans-projection-main {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 10px;
+  margin: 10px 0;
+}
+.plans-projection-main small, .plans-projection-main strong { display: block; }
+.plans-projection-main small { color: var(--text-secondary); font-size: 12px; }
+.plans-projection-main strong { margin-top: 2px; font: 600 15px var(--font-mono); }
+.plans-projection-foot { justify-content: space-between; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
 .plans-import-box {
   margin: 10px 0 14px;
   padding: 12px;

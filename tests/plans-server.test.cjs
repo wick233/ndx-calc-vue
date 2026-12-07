@@ -4,7 +4,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 
-function db(withPriceMigration = true, withWatchlistMigration = true, withNavDateMigration = withPriceMigration, withSideAndDip = withNavDateMigration) {
+function db(withPriceMigration = true, withWatchlistMigration = true, withNavDateMigration = withPriceMigration, withSideAndDip = withNavDateMigration, withNotifyQuote = withSideAndDip) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0001_plans.sql'), 'utf8'));
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0003_plan_executions.sql'), 'utf8'));
@@ -19,6 +19,9 @@ function db(withPriceMigration = true, withWatchlistMigration = true, withNavDat
   }
   if (withSideAndDip) {
     sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0007_execution_side_and_dip.sql'), 'utf8'));
+  }
+  if (withNotifyQuote) {
+    sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0008_plan_notify_quote.sql'), 'utf8'));
   }
   return { prepare(sql) { return { bind(...args) {
     const stmt = sqlite.prepare(sql);
@@ -392,14 +395,67 @@ test('Sell check-ins compute realized P&L, CSV batch import works, and Cron appe
   assert.equal(imp.executionSummary[0].avgCost, 100);
   assert.equal(imp.executionSummary[0].realizedPnl, 50);
 
-  // Cron with -20% drawdown triggers ×2 dip boost message!
+  // Cron with -20% drawdown triggers ×2 dip boost message and includes daily change!
   const sent = [];
   const dipFetcher = async () => Response.json({
-    chart: { result: [{ timestamp: [1, 2], indicators: { quote: [{ close: [500, 400] }] } }] },
+    chart: { result: [{ timestamp: [Date.parse('2026-12-01T00:00:00Z') / 1000, Date.parse('2026-12-02T00:00:00Z') / 1000], indicators: { quote: [{ close: [500, 400] }] } }] },
   });
   await sendDuePlans(cfg, p.nextAt, async (_env, msg) => { sent.push(msg.body); }, dipFetcher);
   assert.equal(sent.length, 1);
   assert.match(sent[0], /-20\.0%/);
+  assert.match(sent[0], /12-02 最新 -20\.00%，400\.00/);
   assert.match(sent[0], /×2/);
   assert.match(sent[0], /USD 200/);
+});
+
+test('Cron attaches dated daily change for regular plans, caches per run, supports notifyQuote toggle and unmigrated DBs', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const { sendDuePlans } = await import('../server/plans-cron.js');
+  const cfg = { ...env, PLANS_DB: db() };
+  const deps = { authenticate: async () => true, now: () => now };
+
+  const { plan: qqq1 } = await (await handlePlans(request('/api/plans', 'POST', { ...plan, symbol: 'QQQ', day: 3 }), cfg, deps)).json();
+  const { plan: qqq2 } = await (await handlePlans(request('/api/plans', 'POST', { ...plan, symbol: 'QQQ', day: 3, amount: 200 }), cfg, deps)).json();
+  const { plan: fundPlan } = await (await handlePlans(request('/api/plans', 'POST', { symbol: '021000', amount: 500, currency: 'CNY', frequency: 'monthly', day: 3, time: '09:00' }), cfg, deps)).json();
+  const { plan: mutedPlan } = await (await handlePlans(request('/api/plans', 'POST', { symbol: 'SPY', amount: 300, currency: 'USD', frequency: 'monthly', day: 3, time: '09:00', notifyQuote: false }), cfg, deps)).json();
+  assert.equal(qqq1.notifyQuote, true);
+  assert.equal(mutedPlan.notifyQuote, false);
+
+  let fetchCalls = 0;
+  const quoteFetcher = async (url) => {
+    fetchCalls++;
+    if (String(url).includes('eastmoney')) {
+      return Response.json({ Data: { LSJZList: [{ FSRQ: '2026-12-01', DWJZ: '2.1200', JZZZL: '0.60' }] }, ErrCode: 0 });
+    }
+    return Response.json({
+      chart: {
+        result: [{
+          timestamp: [Date.parse('2026-12-01T00:00:00Z') / 1000, Date.parse('2026-12-02T00:00:00Z') / 1000],
+          indicators: { quote: [{ close: [500, 510] }] },
+        }],
+      },
+    });
+  };
+
+  const sent = [];
+  await sendDuePlans(cfg, qqq1.nextAt, async (_env, msg) => { sent.push(msg.body); }, quoteFetcher);
+  assert.equal(sent.length, 4);
+  // Two QQQ plans + one 021000 plan; SPY has notifyQuote=false -> only 2 upstream fetches!
+  assert.equal(fetchCalls, 2);
+  assert.ok(sent.some(body => body.includes('QQQ · USD 100（12-02 最新 +2.00%，510.00）')));
+  assert.ok(sent.some(body => body.includes('QQQ · USD 200（12-02 最新 +2.00%，510.00）')));
+  assert.ok(sent.some(body => body.includes('021000 · CNY 500（12-01 净值 +0.60%，2.1200）')));
+  assert.ok(sent.some(body => body === 'SPY · USD 300，请按计划手动操作。'));
+
+  // Upstream failure gracefully degrades to plain reminder without failing push
+  const failCfg = { ...env, PLANS_DB: db() };
+  const { plan: pFail } = await (await handlePlans(request('/api/plans', 'POST', { ...plan, symbol: 'NVDA', day: 3 }), failCfg, deps)).json();
+  const failSent = [];
+  await sendDuePlans(failCfg, pFail.nextAt, async (_env, msg) => { failSent.push(msg.body); }, async () => { throw new Error('network down'); });
+  assert.deepEqual(failSent, ['NVDA · USD 100，请按计划手动操作。']);
+
+  // Backwards compatibility when 0008 migration is not yet applied
+  const legacyCfg = { ...env, PLANS_DB: db(true, true, true, true, false) };
+  const legacyRes = await handlePlans(request('/api/plans', 'POST', { ...plan, notifyQuote: false }), legacyCfg, deps);
+  assert.equal(legacyRes.status, 201);
 });

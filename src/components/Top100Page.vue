@@ -25,8 +25,9 @@ function saveCloudSyncOptIn(enabled) {
   } catch { /* ignore */ }
 }
 
+const initialTop100Index = new URLSearchParams(window.location.search).get('index');
 const indices = ref([]);
-const index = ref('top100');
+const index = ref(['top100', 'sp500', 'ndx100'].includes(initialTop100Index) ? initialTop100Index : 'top100');
 const stocks = ref([]);
 const query = ref('');
 const sort = ref('rank');
@@ -316,6 +317,7 @@ onMounted(async () => {
 
     <section class="top100-tabs" aria-label="指数">
       <button v-for="item in indices" :key="item.id" class="btn" :aria-pressed="index === item.id" type="button" @click="changeIndex(item.id)">{{ item.name }}</button>
+      <a v-if="index === 'sp500' || index === 'ndx100'" class="btn" :href="`/market?index=${index}`">查看{{ index === 'sp500' ? '标普500' : '纳指100' }}整体图表 ↗</a>
     </section>
 
     <div class="top100-layout">

@@ -66,7 +66,7 @@ const symbolField = ref(null);
 const deleteDialog = ref(null);
 const deleting = ref(null);
 const listHeading = ref(null);
-const newPlan = () => ({ symbol: '', amount: '', currency: 'USD', frequency: 'monthly', day: 1, time: '09:00', dipEnabled: false, dipThreshold: '15', dipMultiplier: '2' });
+const newPlan = () => ({ symbol: '', amount: '', currency: 'USD', frequency: 'monthly', day: 1, time: '09:00', notifyQuote: true, dipEnabled: false, dipThreshold: '15', dipMultiplier: '2' });
 const form = ref(newPlan());
 const previousFrequency = ref('monthly');
 const monthlyBudgetInput = ref('');
@@ -521,8 +521,9 @@ async function logout() {
   }
 }
 
-function planFields({ symbol, amount, currency, frequency, day, time, dipEnabled, dipThreshold, dipMultiplier }) {
+function planFields({ symbol, amount, currency, frequency, day, time, notifyQuote, dipEnabled, dipThreshold, dipMultiplier }) {
   const out = { symbol, amount, currency, frequency, day: frequency === 'daily' ? 1 : day, time };
+  if (notifyQuote === false) out.notifyQuote = false;
   const threshold = dipEnabled === false ? null : Number(dipThreshold);
   const multiplier = Number(dipMultiplier);
   if (Number.isFinite(threshold) && threshold >= 5) {
@@ -538,6 +539,7 @@ async function editPlan(plan) {
     ...newPlan(),
     ...planFields(plan),
     amount: String(plan.amount),
+    notifyQuote: plan.notifyQuote !== false,
     dipEnabled: Boolean(plan.dipThreshold >= 5),
     dipThreshold: plan.dipThreshold >= 5 ? String(plan.dipThreshold) : '15',
     dipMultiplier: plan.dipMultiplier >= 1.1 ? String(plan.dipMultiplier) : '2',
@@ -1346,6 +1348,12 @@ onMounted(() => {
                 </span>
                 <a class="btn" href="/" @click="sendFormToCalculator">带入计算器看完整历史回测 →</a>
               </div>
+            </div>
+            <div class="plans-dip-row">
+              <label class="plans-check-inline">
+                <input v-model="form.notifyQuote" type="checkbox">
+                <span>推送附带最新交易日涨跌（含日期）</span>
+              </label>
             </div>
             <div class="plans-dip-row">
               <label class="plans-check-inline">

@@ -1,11 +1,137 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import FundDisclosure from './FundDisclosure.vue';
+import IndexChart from './IndexChart.vue';
 import MarketChart from './MarketChart.vue';
+import QuoteChart from './QuoteChart.vue';
+import {
+  buildIndexComparisonSeries,
+  computeIndexStats,
+  fallbackMonthlyIndexBars,
+  parseIndexBars,
+  sliceBarsByRange,
+} from '../core/index-chart.js';
 import { useTheme } from '../core/theme.js';
 import { marketInstruments, qqqMonthlyPoints } from '../data/market.js';
 
 const { theme, toggleLabel, toggleTheme } = useTheme();
+
+const INDEX_META = {
+  ndx100: { id: 'ndx100', name: '纳指 100', ticker: '^NDX', tvSymbol: 'NASDAQ:QQQ', tvLabel: 'QQQ (纳指 100 ETF)' },
+  sp500: { id: 'sp500', name: '标普 500', ticker: '^GSPC', tvSymbol: 'AMEX:SPY', tvLabel: 'SPY (标普 500 ETF)' },
+};
+const INDEX_RANGES = [
+  ['1mo', '1月'],
+  ['3mo', '3月'],
+  ['6mo', '6月'],
+  ['1y', '1年'],
+  ['5y', '5年'],
+  ['max', '全部'],
+];
+const INDEX_INTERVALS = [
+  ['1d', '日线'],
+  ['1wk', '周线'],
+  ['1mo', '月线'],
+];
+
+const initialIndexParam = new URLSearchParams(window.location.search).get('index');
+const indexMode = ref(['ndx100', 'sp500', 'compare'].includes(initialIndexParam) ? initialIndexParam : 'ndx100');
+const indexRange = ref('1y');
+const indexInterval = ref('1d');
+const indexChartStyle = ref('candle');
+const activeMas = ref([20, 50]);
+const indexLoading = ref(false);
+const indexError = ref('');
+const indexCache = new Map();
+const indexStore = ref({ ndx100: null, sp500: null });
+let indexRequestSeq = 0;
+
+const activeIndexMeta = computed(() => INDEX_META[indexMode.value] || INDEX_META.ndx100);
+
+function fallbackBarsFor(id, targetRange = indexRange.value) {
+  const raw = id === 'sp500' ? window.SPX_DATA : window.NDX_DATA;
+  return sliceBarsByRange(fallbackMonthlyIndexBars(raw), targetRange);
+}
+
+const activeIndexEntry = computed(() => {
+  const id = indexMode.value === 'sp500' ? 'sp500' : 'ndx100';
+  const live = indexStore.value[id];
+  if (live?.bars?.length) return { ...live, fallback: false };
+  return { bars: fallbackBarsFor(id), prevClose: null, fallback: true };
+});
+
+const activeIndexBars = computed(() => activeIndexEntry.value.bars);
+const isIndexFallback = computed(() => activeIndexEntry.value.fallback);
+const effectiveChartStyle = computed(() => (isIndexFallback.value ? 'line' : indexChartStyle.value));
+const indexStats = computed(() => computeIndexStats(activeIndexBars.value, activeIndexEntry.value.prevClose));
+
+const compareEntries = computed(() => ['ndx100', 'sp500'].map(id => {
+  const live = indexStore.value[id];
+  const bars = live?.bars?.length ? live.bars : fallbackBarsFor(id);
+  return { id, name: INDEX_META[id].name, bars, fallback: !(live?.bars?.length) };
+}));
+const isCompareFallback = computed(() => compareEntries.value.some(entry => entry.fallback));
+const compareIndexSeries = computed(() => buildIndexComparisonSeries(compareEntries.value));
+
+async function fetchIndexHistory(id, targetRange, targetInterval) {
+  const cacheKey = `${id}:${targetRange}:${targetInterval}`;
+  if (indexCache.has(cacheKey)) return indexCache.get(cacheKey);
+  const response = await fetch(`/api/top100/index-history/${id}?range=${encodeURIComponent(targetRange)}&interval=${encodeURIComponent(targetInterval)}`);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.detail || `请求失败 (${response.status})`);
+  const bars = parseIndexBars(body.bars);
+  if (!bars.length) throw new Error('暂无指数行情数据');
+  const entry = { bars, prevClose: Number.isFinite(body.prev_close) ? body.prev_close : null };
+  indexCache.set(cacheKey, entry);
+  return entry;
+}
+
+async function loadIndexOverview() {
+  const seq = ++indexRequestSeq;
+  indexLoading.value = true;
+  indexError.value = '';
+  const targets = indexMode.value === 'compare' ? ['ndx100', 'sp500'] : [indexMode.value];
+  try {
+    const entries = await Promise.all(targets.map(async id => {
+      try {
+        return [id, await fetchIndexHistory(id, indexRange.value, indexInterval.value)];
+      } catch (err) {
+        return [id, { error: err?.message || '加载失败' }];
+      }
+    }));
+    if (seq !== indexRequestSeq) return;
+    const next = { ...indexStore.value };
+    const failures = [];
+    for (const [id, result] of entries) {
+      if (result.bars?.length) next[id] = result;
+      else {
+        next[id] = null;
+        failures.push(result.error);
+      }
+    }
+    indexStore.value = next;
+    if (failures.length && targets.every(id => !next[id])) {
+      indexError.value = '实时日线暂不可用，已自动切换为本地月度收盘快照。';
+    }
+  } finally {
+    if (seq === indexRequestSeq) indexLoading.value = false;
+  }
+}
+
+function toggleMa(period) {
+  if (activeMas.value.includes(period)) {
+    activeMas.value = activeMas.value.filter(p => p !== period);
+  } else {
+    activeMas.value = [...activeMas.value, period].sort((a, b) => a - b);
+  }
+}
+
+function formatPct(value) {
+  if (!Number.isFinite(value)) return '—';
+  return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
+}
+
+watch([indexMode, indexRange, indexInterval], loadIndexOverview);
 
 const query = ref('');
 const activeCode = ref('QQQ');
@@ -34,13 +160,19 @@ const searchTerm = computed(() => query.value.normalize('NFKC').trim().toUpperCa
 const lookupFundCode = computed(() => /^\d{6}$/.test(searchTerm.value) ? searchTerm.value : '');
 const requestedSymbol = computed(() => /^[A-Z][A-Z0-9_]{1,15}:[A-Z0-9][A-Z0-9._-]{0,23}$/.test(searchTerm.value) ? searchTerm.value : '');
 const publicChartSymbol = ref('');
+const publicChartSection = ref(null);
 const publicChartUrl = computed(() => {
   const settings = { symbol: publicChartSymbol.value, interval: 'D', locale: 'zh_CN', theme: theme.value, style: '1', allow_symbol_change: true };
   return `https://www.tradingview-widget.com/embed-widget/advanced-chart/#${encodeURIComponent(JSON.stringify(settings))}`;
 });
 
 function loadPublicChart() {
-  publicChartSymbol.value = requestedSymbol.value || 'NASDAQ:QQQ';
+  publicChartSymbol.value = requestedSymbol.value || activeIndexMeta.value.tvSymbol || 'NASDAQ:QQQ';
+}
+
+function openIndexInTradingView(symbol) {
+  publicChartSymbol.value = symbol;
+  publicChartSection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function select(code) {
@@ -53,7 +185,10 @@ function search(event) {
   showListedChart.value = false;
 }
 
-onMounted(() => { document.title = '行情 · 定投计算器'; });
+onMounted(() => {
+  document.title = '行情 · 定投计算器';
+  loadIndexOverview();
+});
 </script>
 
 <template>
@@ -68,6 +203,92 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
         <button class="btn" type="button" @click="toggleTheme">{{ toggleLabel }}</button>
       </nav>
     </header>
+
+    <section class="market-panel" aria-labelledby="index-overview-title">
+      <div class="market-heading">
+        <div>
+          <h2 id="index-overview-title">指数整体行情 · 纳指 100 & 标普 500</h2>
+          <p class="market-note">追踪大盘指数整体走势（非个股），支持 K 线、均线、区间回撤与双指数叠加对比。</p>
+        </div>
+        <div class="market-row">
+          <button class="btn" type="button" @click="openIndexInTradingView(activeIndexMeta.tvSymbol)">
+            在 TradingView 看 {{ activeIndexMeta.tvLabel }}
+          </button>
+          <a class="btn" :href="indexMode === 'sp500' ? '/top100?index=sp500' : '/top100?index=ndx100'">查看成分股与涨跌榜</a>
+        </div>
+      </div>
+
+      <div class="market-controls index-toolbar">
+        <div class="market-row" role="group" aria-label="指数选择">
+          <button class="btn" type="button" :aria-pressed="indexMode === 'ndx100'" @click="indexMode = 'ndx100'">纳指 100 (NDX)</button>
+          <button class="btn" type="button" :aria-pressed="indexMode === 'sp500'" @click="indexMode = 'sp500'">标普 500 (SPX)</button>
+          <button class="btn" type="button" :aria-pressed="indexMode === 'compare'" @click="indexMode = 'compare'">双指数对比 (%)</button>
+        </div>
+        <div v-if="indexMode !== 'compare'" class="market-row" role="group" aria-label="图表形态与均线">
+          <button class="btn" type="button" :disabled="isIndexFallback" :aria-pressed="effectiveChartStyle === 'candle'" @click="indexChartStyle = 'candle'">K 线</button>
+          <button class="btn" type="button" :aria-pressed="effectiveChartStyle === 'line'" @click="indexChartStyle = 'line'">收盘线</button>
+          <button v-for="period in [20, 50, 200]" :key="period" class="btn" type="button"
+            :aria-pressed="activeMas.includes(period)" @click="toggleMa(period)">MA{{ period }}</button>
+        </div>
+      </div>
+
+      <div class="market-controls index-toolbar">
+        <div class="market-row" role="group" aria-label="时间区间">
+          <button v-for="[r, label] in INDEX_RANGES" :key="r" class="btn" type="button"
+            :aria-pressed="indexRange === r" @click="indexRange = r">{{ label }}</button>
+        </div>
+        <div class="market-row" role="group" aria-label="K线周期">
+          <button v-for="[iv, label] in INDEX_INTERVALS" :key="iv" class="btn" type="button"
+            :aria-pressed="indexInterval === iv" @click="indexInterval = iv">{{ label }}</button>
+        </div>
+      </div>
+
+      <div v-if="indexMode !== 'compare' && indexStats" class="index-stats">
+        <div>
+          <small>最新点位 ({{ indexStats.latest.label || indexStats.latest.date }})</small>
+          <strong>
+            {{ indexStats.latest.close.toFixed(2) }}
+            <span v-if="indexStats.dailyChangePct != null" :class="indexStats.dailyChangePct >= 0 ? 'up' : 'down'">
+              {{ formatPct(indexStats.dailyChangePct) }}
+            </span>
+          </strong>
+        </div>
+        <div>
+          <small>区间表现</small>
+          <strong :class="(indexStats.returnPct ?? 0) >= 0 ? 'up' : 'down'">{{ formatPct(indexStats.returnPct) }}</strong>
+        </div>
+        <div>
+          <small>距区间高点回撤</small>
+          <strong :class="indexStats.drawdownFromHigh < 0 ? 'down' : ''">{{ formatPct(indexStats.drawdownFromHigh) }}</strong>
+        </div>
+        <div>
+          <small>区间最大回撤</small>
+          <strong :class="indexStats.maxDrawdown < 0 ? 'down' : ''">{{ formatPct(indexStats.maxDrawdown) }}</strong>
+        </div>
+        <div>
+          <small>区间高 / 低</small>
+          <strong>{{ indexStats.high.toFixed(2) }} / {{ indexStats.low.toFixed(2) }}</strong>
+        </div>
+      </div>
+
+      <p v-if="indexError" class="market-note" role="status">{{ indexError }}</p>
+      <p v-else-if="indexLoading" class="market-note" role="status">正在加载指数走势…</p>
+
+      <template v-if="indexMode === 'compare'">
+        <QuoteChart v-if="compareIndexSeries.length" :series="compareIndexSeries"
+          label="纳指 100 与标普 500 区间涨跌幅对比" percent currency="%"
+          :monthly="isCompareFallback || indexInterval === '1mo'" />
+        <p v-else role="status" class="market-note">暂无对比数据。</p>
+      </template>
+      <template v-else>
+        <IndexChart v-if="activeIndexBars.length" :bars="activeIndexBars"
+          :label="`${activeIndexMeta.name} ${activeIndexMeta.ticker} 指数走势`"
+          :chart-style="effectiveChartStyle" :ma-periods="activeMas"
+          :monthly="isIndexFallback || indexInterval === '1mo'" />
+        <p v-else role="status" class="market-note">暂无指数数据。</p>
+      </template>
+    </section>
+
     <section class="market-panel" aria-label="查找标的">
       <label for="market-search">搜索标的</label>
       <input id="market-search" :value="query" type="search" placeholder="如 QQQ、110022、NASDAQ:AAPL" aria-describedby="market-search-hint" @input="search">
@@ -86,15 +307,19 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
         <a href="https://fund.eastmoney.com/data/fundsearch.html" target="_blank" rel="noopener noreferrer">按名称或代码查询场外基金 ↗</a>
       </div>
     </section>
-    <section class="market-panel" aria-labelledby="public-chart-title">
+
+    <section ref="publicChartSection" class="market-panel" aria-labelledby="public-chart-title">
       <h2 id="public-chart-title">场内公开行情</h2>
-      <p class="market-note">支持股票、ETF 和指数。行情及时性由 TradingView 和交易所决定。</p>
+      <p class="market-note">支持股票、ETF 和指数（TradingView 组件）。部分官方指数直连可能受交易所授权限制，可用对应的 QQQ / SPY 查看实时行情。</p>
       <div class="market-row">
         <button v-if="!publicChartSymbol || (requestedSymbol && requestedSymbol !== publicChartSymbol)" class="btn" type="button" @click="loadPublicChart">{{ publicChartSymbol ? `查看 ${requestedSymbol}` : '加载公开行情' }}</button>
+        <button class="btn" type="button" @click="publicChartSymbol = 'NASDAQ:QQQ'">QQQ (纳指100)</button>
+        <button class="btn" type="button" @click="publicChartSymbol = 'AMEX:SPY'">SPY (标普500)</button>
         <a href="https://www.tradingview.com/chart/" target="_blank" rel="noopener noreferrer">在 TradingView 查行情 ↗</a>
       </div>
       <iframe v-if="publicChartSymbol" :key="publicChartSymbol" :src="publicChartUrl" title="TradingView 场内公开行情" referrerpolicy="no-referrer" allowfullscreen></iframe>
     </section>
+
     <section v-if="active" :key="active.code" class="market-panel" aria-labelledby="instrument-name">
       <div class="market-heading">
         <div>
@@ -154,6 +379,21 @@ onMounted(() => { document.title = '行情 · 定投计算器'; });
 .market-row, .market-controls, .market-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .market-heading, .market-controls { justify-content: space-between; }
 .market-heading { margin-bottom: 16px; }
+.index-toolbar { margin-bottom: 10px; }
+.index-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px 14px;
+  margin: 12px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+}
+.index-stats small { display: block; color: var(--text-secondary); font-size: 12px; margin-bottom: 2px; }
+.index-stats strong { font: 600 14px var(--font-mono); }
+.index-stats .up { color: #28754f; }
+.index-stats .down { color: #b64c45; }
 .market-panel h2 { font-size: 18px; margin: 0 0 4px; }
 .market-lookup { margin-top: 8px; }
 .market-panel { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); padding: clamp(12px, 3vw, 22px); margin-bottom: 14px; }

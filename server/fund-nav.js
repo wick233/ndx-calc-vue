@@ -125,15 +125,21 @@ export async function fetchDrawdownSignal(symbol, fetcher = fetch) {
   try {
     if (isCnFundCode(symbol)) {
       const list = await fetchEastmoneyNavList(symbol, fetcher, 250);
-      if (list.length < 2) return null;
+      if (!list.length) return null;
       const high = Math.max(...list.map(item => item.price));
       const latest = list[list.length - 1];
+      const prev = list.length >= 2 ? list[list.length - 2] : null;
       if (!(high > 0) || !(latest.price > 0)) return null;
+      const changePct = Number.isFinite(latest.changePct)
+        ? latest.changePct
+        : (prev && prev.price > 0 ? (latest.price / prev.price - 1) * 100 : null);
       return {
-        drawdownPct: (latest.price / high - 1) * 100,
+        drawdownPct: list.length >= 2 ? (latest.price / high - 1) * 100 : null,
+        changePct,
         latestPrice: latest.price,
         highPrice: high,
         date: latest.date,
+        priceKind: 'nav',
       };
     }
     if (/^[A-Z][A-Z0-9.-]{0,11}$/.test(symbol)) {
@@ -141,23 +147,35 @@ export async function fetchDrawdownSignal(symbol, fetcher = fetch) {
         `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1y&interval=1d`,
         {
           headers: { 'user-agent': 'Mozilla/5.0 Top100Dashboard/1.0' },
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(3500),
         },
       );
       if (!response.ok) return null;
       const payload = await response.json();
       const result = payload?.chart?.result?.[0];
-      const closes = (result?.indicators?.quote?.[0]?.close || []).filter(n => Number.isFinite(n) && n > 0);
-      if (closes.length < 2) return null;
-      const high = Math.max(...closes);
-      const latestPrice = closes[closes.length - 1];
-      const ts = result?.timestamp?.[result.timestamp.length - 1];
-      const date = Number.isFinite(ts) ? new Date(ts * 1000).toISOString().slice(0, 10) : '';
+      const rawCloses = result?.indicators?.quote?.[0]?.close || [];
+      const rawTimestamps = result?.timestamp || [];
+      const points = [];
+      for (let i = 0; i < rawCloses.length; i++) {
+        const close = rawCloses[i];
+        if (!Number.isFinite(close) || close <= 0) continue;
+        points.push({ close, ts: rawTimestamps[i] });
+      }
+      if (!points.length) return null;
+      const high = Math.max(...points.map(item => item.close));
+      const latest = points[points.length - 1];
+      const prev = points.length >= 2 ? points[points.length - 2] : null;
+      const metaPrev = Number(result?.meta?.chartPreviousClose);
+      const prevClose = prev ? prev.close : (Number.isFinite(metaPrev) && metaPrev > 0 ? metaPrev : null);
+      const changePct = prevClose ? (latest.close / prevClose - 1) * 100 : null;
+      const date = Number.isFinite(latest.ts) ? new Date(latest.ts * 1000).toISOString().slice(0, 10) : '';
       return {
-        drawdownPct: (latestPrice / high - 1) * 100,
-        latestPrice,
+        drawdownPct: points.length >= 2 ? (latest.close / high - 1) * 100 : null,
+        changePct,
+        latestPrice: latest.close,
         highPrice: high,
         date,
+        priceKind: 'quote',
       };
     }
     return null;

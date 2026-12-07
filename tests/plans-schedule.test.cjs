@@ -5,7 +5,8 @@ const monthly = { symbol: ' qqq ', amount: 100.01, currency: 'USD', frequency: '
 test('validates plan inputs and defaults to enabled', async () => {
   const { normalizePlan } = await import('../server/plans-schedule.js');
   assert.deepEqual(normalizePlan(monthly), { ...monthly, symbol: 'QQQ', active: true });
-  for (const change of [{ amount: '100' }, { amount: 100.001 }, { day: 32 }, { time: '24:00' }, { active: 'false' }, { frequency: 'weekly', day: 8 }]) {
+  assert.equal(normalizePlan({ ...monthly, notifyQuote: false }).notifyQuote, false);
+  for (const change of [{ amount: '100' }, { amount: 100.001 }, { day: 32 }, { time: '24:00' }, { active: 'false' }, { notifyQuote: 'no' }, { frequency: 'weekly', day: 8 }]) {
     assert.throws(() => normalizePlan({ ...monthly, ...change }));
   }
 });

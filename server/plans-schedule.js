@@ -6,7 +6,7 @@ const date = (year, month, day) => Date.UTC(year, month - 1, day);
 export function normalizePlan(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('计划格式无效');
   const symbol = typeof input.symbol === 'string' ? input.symbol.trim().toUpperCase() : '';
-  const { amount, currency, frequency, day, time, active = true, dipThreshold, dipMultiplier } = input;
+  const { amount, currency, frequency, day, time, active = true, dipThreshold, dipMultiplier, notifyQuote } = input;
   if (!/^[A-Z0-9.-]{1,15}$/.test(symbol)) throw new Error('请输入有效的美股代码');
   if (!Number.isFinite(amount) || amount < 0.01 || amount > 1e8 || Number(amount.toFixed(2)) !== amount) throw new Error('金额无效，最多两位小数');
   if (currency !== 'USD' && currency !== 'CNY') throw new Error('币种无效');
@@ -16,7 +16,9 @@ export function normalizePlan(input) {
   if (!Number.isInteger(normalizedDay) || normalizedDay < 1 || normalizedDay > maxDay) throw new Error('提醒日期无效');
   if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('提醒时间无效');
   if (typeof active !== 'boolean') throw new Error('计划状态无效');
+  if (notifyQuote !== undefined && typeof notifyQuote !== 'boolean') throw new Error('行情推送设置无效');
   const plan = { symbol, amount, currency, frequency, day: normalizedDay, time, active };
+  if (notifyQuote === false) plan.notifyQuote = false;
   if (dipThreshold !== undefined && dipThreshold !== null && dipThreshold !== '') {
     const t = Number(dipThreshold);
     const m = dipMultiplier === undefined || dipMultiplier === null || dipMultiplier === '' ? 2 : Number(dipMultiplier);

@@ -2,6 +2,19 @@ import { backfillPendingNavs, fetchDrawdownSignal } from './fund-nav.js';
 import { anyChannelConfigured, sendNotifications } from './notify.js';
 import { nextReminder } from './plans-schedule.js';
 
+function formatQuoteSummary(signal) {
+  if (!signal || !Number.isFinite(signal.changePct)) return '';
+  const shortDate = typeof signal.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(signal.date)
+    ? `${signal.date.slice(5)} `
+    : '';
+  const kindLabel = signal.priceKind === 'nav' ? '净值' : '最新';
+  const sign = signal.changePct >= 0 ? '+' : '';
+  const priceText = Number.isFinite(signal.latestPrice) && signal.latestPrice > 0
+    ? `，${signal.latestPrice.toFixed(signal.priceKind === 'nav' ? 4 : 2)}`
+    : '';
+  return `${shortDate}${kindLabel} ${sign}${signal.changePct.toFixed(2)}%${priceText}`;
+}
+
 export async function sendDuePlans(env, now = Date.now(), deliver = sendNotifications, fetcher = fetch) {
   let navBackfilled = 0;
   if (env.PLANS_DB && new Date(now).getUTCMinutes() % 30 === 0) {
@@ -15,6 +28,19 @@ export async function sendDuePlans(env, now = Date.now(), deliver = sendNotifica
   if (!env.PLANS_DB || !anyChannelConfigured(env)) return { sent: 0, failed: 0, navBackfilled, disabled: true };
   const db = env.PLANS_DB;
   const { results } = await db.prepare(`SELECT * FROM plans WHERE active=1 AND next_at<=? AND retry_at<=? ORDER BY next_at LIMIT 20`).bind(now, now).all();
+  const signalCache = new Map();
+  const getSignal = async (symbol) => {
+    if (signalCache.has(symbol)) return signalCache.get(symbol);
+    let signal = null;
+    try {
+      signal = await fetchDrawdownSignal(symbol, fetcher);
+    } catch {
+      signal = null;
+    }
+    signalCache.set(symbol, signal);
+    return signal;
+  };
+
   let sent = 0, failed = 0;
   for (const row of results) {
     const claim = crypto.randomUUID();
@@ -24,18 +50,20 @@ export async function sendDuePlans(env, now = Date.now(), deliver = sendNotifica
     try {
       // Don't backfill multiple old cycles after an outage; send one then resume from now.
       const next = nextReminder({ ...row, active: true }, now);
-      let body = `${row.symbol} · ${row.currency} ${row.amount}，请按计划手动操作。`;
       const dipThreshold = Number(row.dip_threshold);
       const dipMultiplier = Number(row.dip_multiplier) || 2;
-      if (Number.isFinite(dipThreshold) && dipThreshold >= 5) {
-        const signal = await fetchDrawdownSignal(row.symbol, fetcher);
-        if (signal && Number.isFinite(signal.drawdownPct)) {
-          if (signal.drawdownPct <= -dipThreshold) {
-            const boosted = Math.round(Number(row.amount) * dipMultiplier * 100) / 100;
-            body = `${row.symbol} · 距近1年高点回撤 ${signal.drawdownPct.toFixed(1)}%（已达 -${dipThreshold}% 加仓阈值），建议按 ×${dipMultiplier} 买入 ${row.currency} ${boosted}（常规 ${row.amount}）。`;
-          } else {
-            body = `${row.symbol} · ${row.currency} ${row.amount}（距近1年高点回撤 ${signal.drawdownPct.toFixed(1)}%，未触发 -${dipThreshold}% 加仓阈值），请按计划手动操作。`;
-          }
+      const wantsDip = Number.isFinite(dipThreshold) && dipThreshold >= 5;
+      const wantsQuote = row.notify_quote !== 0 && row.notify_quote !== false;
+      const signal = (wantsDip || wantsQuote) ? await getSignal(row.symbol) : null;
+      const quoteText = wantsQuote ? formatQuoteSummary(signal) : '';
+
+      let body = `${row.symbol} · ${row.currency} ${row.amount}${quoteText ? `（${quoteText}）` : ''}，请按计划手动操作。`;
+      if (wantsDip && signal && Number.isFinite(signal.drawdownPct)) {
+        if (signal.drawdownPct <= -dipThreshold) {
+          const boosted = Math.round(Number(row.amount) * dipMultiplier * 100) / 100;
+          body = `${row.symbol} · 距近1年高点回撤 ${signal.drawdownPct.toFixed(1)}%（已达 -${dipThreshold}% 加仓阈值${quoteText ? `，${quoteText}` : ''}），建议按 ×${dipMultiplier} 买入 ${row.currency} ${boosted}（常规 ${row.amount}）。`;
+        } else {
+          body = `${row.symbol} · ${row.currency} ${row.amount}（距近1年高点回撤 ${signal.drawdownPct.toFixed(1)}%，未触发 -${dipThreshold}% 加仓阈值${quoteText ? `，${quoteText}` : ''}），请按计划手动操作。`;
         }
       }
       await deliver(env, {

@@ -6,8 +6,14 @@ import { nextReminder, normalizePlan } from './plans-schedule.js';
 
 const reply = (payload, status = 200) => Response.json(payload, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 const error = (message, status) => reply({ error: message }, status);
-const publicPlan = ({ id, symbol, amount, currency, frequency, day, time, active, next_at, dip_threshold, dip_multiplier, dipThreshold, dipMultiplier }) => {
-  const out = { id, symbol, amount, currency, frequency, day, time, active: Boolean(active), nextAt: next_at };
+const publicPlan = ({ id, symbol, amount, currency, frequency, day, time, active, next_at, dip_threshold, dip_multiplier, dipThreshold, dipMultiplier, notify_quote, notifyQuote }) => {
+  const quoteFlag = notify_quote ?? notifyQuote;
+  const out = {
+    id, symbol, amount, currency, frequency, day, time,
+    active: Boolean(active),
+    nextAt: next_at,
+    notifyQuote: quoteFlag === undefined || quoteFlag === null ? true : Boolean(quoteFlag),
+  };
   const threshold = Number(dip_threshold ?? dipThreshold);
   const multiplier = Number(dip_multiplier ?? dipMultiplier);
   if (Number.isFinite(threshold) && threshold >= 5) {
@@ -492,26 +498,36 @@ export async function handlePlans(request, env, deps = {}) {
     let input, next;
     try { input = normalizePlan(await readInput(request)); next = nextReminder(input, now); }
     catch (e) { return error(e instanceof SyntaxError ? '请求不是有效 JSON' : e.message || '计划设置无效', 400); }
-    const { symbol, amount, currency, frequency, day, time, active, dipThreshold = null, dipMultiplier = null } = input;
+    const { symbol, amount, currency, frequency, day, time, active, dipThreshold = null, dipMultiplier = null, notifyQuote = true } = input;
     const id = creating ? crypto.randomUUID() : idMatch[1];
     if (creating) {
       let result;
       try {
-        result = await db.prepare(`INSERT INTO plans (id,symbol,amount,currency,frequency,day,time,active,next_at,created_at,dip_threshold,dip_multiplier) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM plans)<50`)
-          .bind(id, symbol, amount, currency, frequency, day, time, +active, next, now, dipThreshold, dipMultiplier).run();
+        result = await db.prepare(`INSERT INTO plans (id,symbol,amount,currency,frequency,day,time,active,next_at,created_at,dip_threshold,dip_multiplier,notify_quote) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM plans)<50`)
+          .bind(id, symbol, amount, currency, frequency, day, time, +active, next, now, dipThreshold, dipMultiplier, +notifyQuote).run();
       } catch {
-        result = await db.prepare(`INSERT INTO plans (id,symbol,amount,currency,frequency,day,time,active,next_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM plans)<50`)
-          .bind(id, symbol, amount, currency, frequency, day, time, +active, next, now).run();
+        try {
+          result = await db.prepare(`INSERT INTO plans (id,symbol,amount,currency,frequency,day,time,active,next_at,created_at,dip_threshold,dip_multiplier) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM plans)<50`)
+            .bind(id, symbol, amount, currency, frequency, day, time, +active, next, now, dipThreshold, dipMultiplier).run();
+        } catch {
+          result = await db.prepare(`INSERT INTO plans (id,symbol,amount,currency,frequency,day,time,active,next_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM plans)<50`)
+            .bind(id, symbol, amount, currency, frequency, day, time, +active, next, now).run();
+        }
       }
       if (!result.meta.changes) return error('最多保存 50 条计划', 409);
     } else {
       let result;
       try {
-        result = await db.prepare(`UPDATE plans SET symbol=?,amount=?,currency=?,frequency=?,day=?,time=?,active=?,next_at=?,retry_at=0,claim=NULL,dip_threshold=?,dip_multiplier=? WHERE id=?`)
-          .bind(symbol, amount, currency, frequency, day, time, +active, next, dipThreshold, dipMultiplier, id).run();
+        result = await db.prepare(`UPDATE plans SET symbol=?,amount=?,currency=?,frequency=?,day=?,time=?,active=?,next_at=?,retry_at=0,claim=NULL,dip_threshold=?,dip_multiplier=?,notify_quote=? WHERE id=?`)
+          .bind(symbol, amount, currency, frequency, day, time, +active, next, dipThreshold, dipMultiplier, +notifyQuote, id).run();
       } catch {
-        result = await db.prepare(`UPDATE plans SET symbol=?,amount=?,currency=?,frequency=?,day=?,time=?,active=?,next_at=?,retry_at=0,claim=NULL WHERE id=?`)
-          .bind(symbol, amount, currency, frequency, day, time, +active, next, id).run();
+        try {
+          result = await db.prepare(`UPDATE plans SET symbol=?,amount=?,currency=?,frequency=?,day=?,time=?,active=?,next_at=?,retry_at=0,claim=NULL,dip_threshold=?,dip_multiplier=? WHERE id=?`)
+            .bind(symbol, amount, currency, frequency, day, time, +active, next, dipThreshold, dipMultiplier, id).run();
+        } catch {
+          result = await db.prepare(`UPDATE plans SET symbol=?,amount=?,currency=?,frequency=?,day=?,time=?,active=?,next_at=?,retry_at=0,claim=NULL WHERE id=?`)
+            .bind(symbol, amount, currency, frequency, day, time, +active, next, id).run();
+        }
       }
       if (!result.meta.changes) return error('找不到该计划', 404);
     }

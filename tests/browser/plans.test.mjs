@@ -97,7 +97,7 @@ test('finds public instrument charts and carries a selection through login', () 
   await page.getByRole('img', { name: /021000 季末单位净值/ }).waitFor();
   await page.getByText('2.3427', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
-  assert.deepEqual(requests, []);
+  assert.deepEqual(requests.filter(r => !r.path.startsWith('/api/top100/index-history/')), []);
 
   mockApi(route => route.fulfill({ status: 401, json: { loginUrl: '/api/plans/login' } }));
   await page.getByRole('link', { name: '新建定投提醒' }).click();
@@ -171,7 +171,41 @@ test('public market covers exchange symbols and links to off-exchange NAV', () =
   assert.equal(settings.symbol, 'NASDAQ:AAPL');
   assert.equal(settings.allow_symbol_change, true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
-  assert.deepEqual(requests, []);
+  assert.deepEqual(requests.filter(r => !r.path.startsWith('/api/top100/index-history/')), []);
+}));
+
+test('market page displays overall NDX and SPX index charts with K-line, MA overlays, comparison, and fallback', () => withPage(async ({ page, origin, mockApi }) => {
+  const ndxBars = [
+    ['2026-11-30', 20000, 20200, 19950, 20250, 100],
+    ['2026-12-01', 20200, 20500, 20100, 20550, 120],
+    ['2026-12-02', 20500, 20400, 20300, 20600, 110],
+  ];
+  const spxBars = [
+    ['2026-11-30', 5900, 5950, 5880, 5960, 100],
+    ['2026-12-01', 5950, 6000, 5940, 6020, 120],
+    ['2026-12-02', 6000, 6060, 5990, 6070, 110],
+  ];
+  mockApi(route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/top100/index-history/ndx100') {
+      return route.fulfill({ json: { ticker: '^NDX', name: '纳指100指数', bars: ndxBars } });
+    }
+    if (url.pathname === '/api/top100/index-history/sp500') {
+      return route.fulfill({ json: { ticker: '^GSPC', name: '标普500指数', bars: spxBars } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto(`${origin}/market`);
+  const indexSection = page.getByRole('region', { name: '指数整体行情 · 纳指 100 & 标普 500' });
+  await indexSection.getByRole('img', { name: /纳指 100 \^NDX 指数走势/ }).waitFor();
+  await indexSection.getByText('20400.00').waitFor();
+  await indexSection.getByRole('button', { name: '标普 500 (SPX)' }).click();
+  await indexSection.getByRole('img', { name: /标普 500 \^GSPC 指数走势/ }).waitFor();
+  await indexSection.getByText('6060.00').waitFor();
+  await indexSection.getByRole('button', { name: '收盘线' }).click();
+  await indexSection.getByRole('button', { name: '双指数对比 (%)' }).click();
+  await indexSection.getByRole('img', { name: /纳指 100 与标普 500 区间涨跌幅对比/ }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 }));
 
 test('Top100 route loads independently and keeps its API under a dedicated prefix', () => withPage(async ({ page, origin, requests, mockApi }) => {

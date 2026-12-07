@@ -24,12 +24,12 @@ npm run preview
 ## 代码结构
 
 - `src/App.vue` 和 `src/components/`：页面与界面组件（计算器、公开行情、Top100、定投频率对比、定投提醒；五页共享顶栏导航与深浅色主题切换）。
-- `src/components/QuoteChart.vue`：公开行情、Top100 和定投频率对比共用的历史走势图组件（多曲线自动展示颜色图例与悬停色标）。
+- `src/components/QuoteChart.vue` 与 `src/components/IndexChart.vue`：分别为多曲线/收盘走势图组件，以及支持 K 线、收盘线和 MA20/50/200 均线叠加的指数走势图组件。
 - `src/calculator.js`：仍在使用的旧交互控制器，以及预测、回撤加仓对照与 SVG 图表逻辑。
-- `src/core/`：可独立测试的历史回测、组合、日期、频率对比、个股风险指标及主题切换模块。
+- `src/core/`：可独立测试的历史回测、组合、日期、频率对比、指数图表解析与均线计算、个股风险指标及主题切换模块。
 - `src/data/fallback.js`：纳指与标普回测备用快照。
 - `public/*-data.js`、`public/manifest.webmanifest`、`public/sw.js`：纳指、标普、QQQ 和汇率快照，以及 PWA 清单与离线缓存脚本（仅缓存静态资源与历史快照，不缓存 `/api/*`）。
-- `server/` 与 `migrations/`：定投计划鉴权与接口、国内基金净值自动补录、Bark / Webhook 通知、定时 Worker 及 Top100 行情代理；D1 迁移位于 `migrations/`（`0001`–`0006`）和 `migrations/top100/`。
+- `server/` 与 `migrations/`：定投计划鉴权与接口、国内基金净值自动补录、行情涨跌与回撤加仓提醒、Bark / Webhook 通知、定时 Worker 及 Top100 行情代理；D1 迁移位于 `migrations/`（`0001`–`0008`）和 `migrations/top100/`。
 
 ## 定投频率对比（`/qqq-frequency`）
 
@@ -86,7 +86,7 @@ npx wrangler whoami
 3. 初始化并迁移两个独立的 D1 数据库（严禁混用同一个库）
    - 定投库 `ndx-calc-plans`：查询已有 D1，不存在则 `npx wrangler d1 create ndx-calc-plans` 创建；基于 `wrangler.plans.example.jsonc` 生成本地 `wrangler.plans.local.jsonc`（填入实际 database_id），执行远程迁移：
      `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`
-     确保 `migrations/0001_plans.sql` 至 `0006_execution_nav_date.sql` 全部应用。
+     确保 `migrations/0001_plans.sql` 至 `0008_plan_notify_quote.sql` 全部应用。
    - Top100 缓存库 `ndx-calc-top100-cache`（如启用）：查询或创建独立 D1 数据库，基于 `wrangler.top100.example.jsonc` 生成本地 `wrangler.top100.local.jsonc`，执行：
      `npx wrangler d1 execute ndx-calc-top100-cache --remote --file migrations/top100/0001_cache.sql --config wrangler.top100.local.jsonc`
 
@@ -131,14 +131,14 @@ npx wrangler whoami
 使用 GitHub OAuth 登录即可跳过 Cloudflare Zero Trust 的开通流程。
 
 1. 在 GitHub 的 [OAuth Apps](https://github.com/settings/developers) 页面新建 OAuth App。以 `https://q.131133.xyz` 为例，Homepage URL 填该地址，Authorization callback URL 填 `https://q.131133.xyz/api/plans/callback`。也可以使用项目的 `pages.dev` 域名，确保这两个地址和 `PLANS_ORIGIN` 使用同一个正式域名。GitHub OAuth App 无需开启 Device Flow，也不用申请个人访问令牌。
-2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`，Location 可选 **Automatic**。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID。该本地文件已被 Git 忽略。在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`，确认 `0001_plans.sql` 至 `0006_execution_nav_date.sql` 都已应用（依次对应计划表、登录会话、打卡记录、单价/份额、Top100 云端自选表及国内基金待补录净值日）。已有数据库升级时也需执行该命令应用新增迁移。
+2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`，Location 可选 **Automatic**。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID。该本地文件已被 Git 忽略。在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`，确认 `0001_plans.sql` 至 `0008_plan_notify_quote.sql` 都已应用（依次对应计划表、登录会话、打卡记录、单价/份额、Top100 云端自选表、国内基金待补录净值日、卖出方向与回撤加仓配置、推送附带涨跌开关）。已有数据库升级时也需执行该命令应用新增迁移。
 3. 在 Pages 项目 **Settings → Production → Bindings** 添加 D1 database，绑定名为 `PLANS_DB`，数据库选 `ndx-calc-plans`。在同一个 **Production** 环境的 **Variables and Secrets** 添加 `PLANS_ORIGIN`（例如 `https://q.131133.xyz`，不带 `/plans`）、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`（如 `wick233` 的 `137083610`，只填数字），以及类型为 **Secret** 的 `GITHUB_CLIENT_SECRET`。保存后在 **Deployments** 对最新的 **Production / main** 部署选择 **Retry deployment**，等新部署成功。建议将 Functions 配置为 fail closed。
 4. 用未登录窗口打开正式域名的 `/api/plans`，预期返回 HTTP `401` 和「请先登录」。再访问 `/plans`，点击「用 GitHub 登录」，确认指定账号可以访问计划，其他账号和预览域名无法读取数据。退出会撤销当前会话，未主动退出的会话七天后失效。
 
 登录后可使用以下功能：
 
-- **计划管理与总览**：新建、查看、编辑、暂停、恢复和删除计划；支持「每月 / 每周 / 每个交易日」三种频率（新建和编辑时切换频率均按 `12 / 52 / 252` 等比换算金额）；顶部汇总启用计划数、按币种折算的等效月定投预算与累计实投。
-- **实盘打卡账本**：记录每次实际投入金额、可选成交单价/净值（美股/ETF 可一键拉取最新收盘价，国内 6 位基金代码可通过鉴权代理拉取东方财富最新单位净值）与备注；按 SQL 全量聚合计算持仓均价、累计份额、估算市值与浮动盈亏，并支持按计划筛选、分页加载、手动补录/修改净值与导出 CSV。
+- **计划管理与总览**：新建、查看、编辑、暂停、恢复和删除计划；支持「每月 / 每周 / 每个交易日」三种频率（新建和编辑时切换频率均按 `12 / 52 / 252` 等比换算金额）；可选开启「推送附带最新交易日涨跌（含日期）」与「回撤加仓提示」（距近 1 年高点回撤达设定阈值时按倍数提示加仓）；顶部汇总启用计划数、按币种折算的等效月定投预算与累计实投。
+- **实盘打卡账本**：记录每次实际买入或卖出金额、可选成交单价/净值（美股/ETF 可一键拉取最新收盘价，国内 6 位基金代码可通过鉴权代理拉取东方财富最新单位净值）与备注；按 SQL 全量聚合计算持仓均价、累计份额、已实现盈亏、估算市值与浮动盈亏，并支持按计划筛选、分页加载、手动补录/修改净值以及 CSV 批量导入与导出。
 - **国内场外基金 15:00 截点与自动补录净值**：6 位国内基金打卡时可选择「15:00 前买入（按当日净值）」或「15:00 后买入（顺延次交易日净值）」；当天净值尚未公布时直接留空单价提交，系统会记录预计确认净值日，在东方财富公布对应（或节假日顺延后的首个）交易日确认净值后，通过打开页面自动检查、定时 Worker 每 30 分钟后台巡检或手动点击「检查待补录净值」自动补全单价与份额。
 
 ### 部署排错
@@ -167,11 +167,13 @@ npx wrangler whoami
 3. 在 `ndx-calc-reminders` 的 **Settings → Variables and Secrets** 添加上表中的 Bark / Webhook 配置。也可以用 `npx wrangler secret put BARK_DEVICE_KEY --config wrangler.plans.local.jsonc` 或 `WEBHOOK_URL` 交互式录入。自建 Bark 的 URL 若存于控制台，后续用 `--keep-vars` 部署可保留该变量。
 4. 在 Worker 的 **Settings → Triggers** 确认每分钟触发一次。新建一条短期内到期的计划，以下次提醒时间为准，验证收到推送并刷新计划确认下次提醒已更新。
 
-提醒采用北京时间，支持每月、每周和每个交易日；一个月没有指定日期时取该月末，遇周末或美股休市日自动顺延。提醒时间不等同于美国开盘时间。通知只提醒手动买入，不连接券商。定时重试可能在推送已被接收但服务器没收到确认时重复发送；支持通知 ID 的 Bark 版本可以合并同一次提醒。不要把 Bark Key 或 Webhook URL 放进 Vue 环境变量、Git 或聊天。
+提醒采用北京时间，支持每月、每周和每个交易日；一个月没有指定日期时取该月末，遇周末或美股休市日自动顺延。到点推送默认附带标的最新交易日（或净值日）涨跌幅与参考价/净值（附具体日期避免时区/净值滞后歧义；单轮 Cron 按代码去重缓存，拉取异常时自动降级为常规文案不阻塞发送），如不希望受日常波动干扰可在计划表单取消勾选「推送附带最新交易日涨跌（含日期）」。提醒时间不等同于美国开盘时间。通知只提醒手动买入，不连接券商。定时重试可能在推送已被接收但服务器没收到确认时重复发送；支持通知 ID 的 Bark 版本可以合并同一次提醒。不要把 Bark Key 或 Webhook URL 放进 Vue 环境变量、Git 或聊天。
 
 ## 公开行情
 
-访问 `/market` 可以搜索和查看公开行情：
+访问 `/market` 可以查看纳指/标普指数整体走势以及搜索常见标的公开行情：
+
+- **指数整体行情（纳指 100 & 标普 500）**：页面顶部直接展示纳指 100（`^NDX`）、标普 500（`^GSPC`）整体走势及**双指数归一化涨跌幅对比 (%)**，通过 `/api/top100/index-history/{ndx100|sp500}` 获取日/周/月 OHLCV 行情（离线或接口不可用时自动降级为本地月度收盘快照 `NDX_DATA` / `SPX_DATA`）。支持 K 线 / 收盘线切换、MA20 / MA50 / MA200 均线叠加、`1月 ~ 全部` 时间区间切换，并实时展示最新点位、当日涨跌、区间表现、距高点回撤与区间最大回撤；也可一键加载对应 ETF（`NASDAQ:QQQ` / `AMEX:SPY`）的 TradingView 交互图表或跳转成分股排行。
 
 - 已收录的标的可直接输入代码或名称，例如 `QQQ`、`标普 500`、`021000`、`016452` 和 `513650`。
 - 场内股票、ETF 和指数可输入带交易所的代码，例如 `NASDAQ:AAPL` 或 `SSE:513650`，然后点击「加载公开行情」。图表内也支持按名称或代码继续搜索和切换标的。
@@ -185,7 +187,7 @@ npx wrangler whoami
 
 ## Top100 公司行情
 
-访问 `/top100` 查看 Top100、标普 500、纳指 100 公司列表、个股历史走势、涨跌榜、多股对比、自选股和公司简介。Top100 API 使用独立 `/api/top100/*` 前缀，和 `/api/plans/*` 分离。顶部可在计算器、行情搜索、频率对比和定投提醒间切换。
+访问 `/top100` 查看 Top100、标普 500、纳指 100 公司列表、个股历史走势、涨跌榜、多股对比、自选股和公司简介（支持 `?index=sp500|ndx100` 直达对应指数成分，并可一键跳转 `/market?index=...` 查看指数整体图表）。Top100 API 使用独立 `/api/top100/*` 前缀，和 `/api/plans/*` 分离。顶部可在计算器、行情搜索、频率对比和定投提醒间切换。
 
 个股详情基于所选区间日线展示区间表现、市值、区间最高/最低价、距区间高点回撤、区间最大回撤与年化波动率，并支持一键跳转「测该股定投频率」（`/qqq-frequency?symbol=XXX`）或「设为定投提醒」（`/plans?symbol=XXX`）。个股走势图的纵轴显示美元收盘价，横轴根据屏幕宽度显示多个交易日刻度，支持鼠标、触屏和键盘查看读数。多股对比使用同一条百分比纵轴，标出 0% 参考线，以各股在所选区间内的首个可用收盘价为基准，并在图表下方列出各股区间涨跌、距高点回撤、最大回撤与年化波动率对照表。
 

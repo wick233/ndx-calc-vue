@@ -63,24 +63,7 @@ export function resolveFundNavDate(ms = Date.now(), timing = 'auto') {
   return resolveNavDateFromYmd(bj.ymd, effectiveTiming);
 }
 
-export async function fetchEastmoneyNavList(code, fetcher = fetch, pageSize = 30, range = null) {
-  if (!isCnFundCode(code)) return [];
-  let url = `https://api.fund.eastmoney.com/f10/lsjz?fundCode=${code}&pageIndex=1&pageSize=${pageSize}`;
-  if (range?.startDate && isValidYmd(range.startDate)) url += `&startDate=${range.startDate}`;
-  if (range?.endDate && isValidYmd(range.endDate)) url += `&endDate=${range.endDate}`;
-  const response = await fetcher(
-    url,
-    {
-      headers: {
-        Referer: 'https://fundf10.eastmoney.com/',
-        'User-Agent': 'Mozilla/5.0',
-      },
-      signal: AbortSignal.timeout(6000),
-    },
-  );
-  if (!response.ok) return [];
-  const payload = await response.json();
-  const rawList = Array.isArray(payload?.Data?.LSJZList) ? payload.Data.LSJZList : [];
+function parseEastmoneyNavRows(rawList) {
   const items = [];
   for (const row of rawList) {
     const price = Number(row?.DWJZ);
@@ -92,6 +75,36 @@ export async function fetchEastmoneyNavList(code, fetcher = fetch, pageSize = 30
     const purchaseStatus = typeof row?.SGZT === 'string' ? row.SGZT.trim() : '';
     items.push({ date, price, changePct, purchaseStatus });
   }
+  return items;
+}
+
+async function fetchEastmoneyNavPage(code, fetcher = fetch, { pageIndex = 1, pageSize = 20, range = null } = {}) {
+  if (!isCnFundCode(code)) return { items: [], totalCount: 0 };
+  // Eastmoney's lsjz endpoint returns Data:null for pageSize > 200 and caps each page at 20 rows.
+  const safeSize = Math.min(20, Math.max(1, Math.trunc(Number(pageSize) || 20)));
+  const safePage = Math.max(1, Math.trunc(Number(pageIndex) || 1));
+  let url = `https://api.fund.eastmoney.com/f10/lsjz?fundCode=${code}&pageIndex=${safePage}&pageSize=${safeSize}`;
+  if (range?.startDate && isValidYmd(range.startDate)) url += `&startDate=${range.startDate}`;
+  if (range?.endDate && isValidYmd(range.endDate)) url += `&endDate=${range.endDate}`;
+  const response = await fetcher(
+    url,
+    {
+      headers: {
+        Referer: 'https://fundf10.eastmoney.com/',
+        'User-Agent': 'Mozilla/5.0',
+      },
+      signal: AbortSignal.timeout(5000),
+    },
+  );
+  if (!response.ok) return { items: [], totalCount: 0 };
+  const payload = await response.json();
+  const rawList = Array.isArray(payload?.Data?.LSJZList) ? payload.Data.LSJZList : [];
+  const totalCount = Number.isFinite(Number(payload?.TotalCount)) ? Number(payload.TotalCount) : rawList.length;
+  return { items: parseEastmoneyNavRows(rawList), totalCount };
+}
+
+export async function fetchEastmoneyNavList(code, fetcher = fetch, pageSize = 20, range = null) {
+  const { items } = await fetchEastmoneyNavPage(code, fetcher, { pageIndex: 1, pageSize, range });
   items.sort((a, b) => a.date.localeCompare(b.date));
   return items;
 }
@@ -124,8 +137,24 @@ export async function fetchDrawdownSignal(symbol, fetcher = fetch) {
   if (typeof symbol !== 'string' || !symbol) return null;
   try {
     if (isCnFundCode(symbol)) {
-      const list = await fetchEastmoneyNavList(symbol, fetcher, 250);
-      if (!list.length) return null;
+      const first = await fetchEastmoneyNavPage(symbol, fetcher, { pageIndex: 1, pageSize: 20 });
+      if (!first.items.length) return null;
+      const byDate = new Map(first.items.map(item => [item.date, item]));
+      const pagesNeeded = Math.min(13, Math.ceil(first.totalCount / 20));
+      if (first.items.length >= 20 && pagesNeeded > 1) {
+        const extra = await Promise.allSettled(
+          Array.from({ length: pagesNeeded - 1 }, (_, i) =>
+            fetchEastmoneyNavPage(symbol, fetcher, { pageIndex: i + 2, pageSize: 20 }),
+          ),
+        );
+        for (const res of extra) {
+          if (res.status !== 'fulfilled') continue;
+          for (const item of res.value.items) {
+            if (!byDate.has(item.date)) byDate.set(item.date, item);
+          }
+        }
+      }
+      const list = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
       const high = Math.max(...list.map(item => item.price));
       const latest = list[list.length - 1];
       const prev = list.length >= 2 ? list[list.length - 2] : null;
@@ -139,6 +168,7 @@ export async function fetchDrawdownSignal(symbol, fetcher = fetch) {
         latestPrice: latest.price,
         highPrice: high,
         date: latest.date,
+        purchaseStatus: latest.purchaseStatus || '',
         priceKind: 'nav',
       };
     }

@@ -438,14 +438,46 @@ test('Cron attaches dated daily change for regular plans, caches per run, suppor
   };
 
   const sent = [];
-  await sendDuePlans(cfg, qqq1.nextAt, async (_env, msg) => { sent.push(msg.body); }, quoteFetcher);
+  await sendDuePlans(cfg, qqq1.nextAt, async (_env, msg) => { sent.push(msg); }, quoteFetcher);
   assert.equal(sent.length, 4);
   // Two QQQ plans + one 021000 plan; SPY has notifyQuote=false -> only 2 upstream fetches!
   assert.equal(fetchCalls, 2);
-  assert.ok(sent.some(body => body.includes('QQQ · USD 100（12-02 最新 +2.00%，510.00）')));
-  assert.ok(sent.some(body => body.includes('QQQ · USD 200（12-02 最新 +2.00%，510.00）')));
-  assert.ok(sent.some(body => body.includes('021000 · CNY 500（12-01 净值 +0.60%，2.1200）')));
-  assert.ok(sent.some(body => body === 'SPY · USD 300，请按计划手动操作。'));
+  assert.ok(sent.some(m => m.title === '定投提醒 · QQQ' && m.body.includes('QQQ · USD 100') && m.body.includes('12-02 最新 +2.00%，510.00')));
+  assert.ok(sent.some(m => m.title === '定投提醒 · QQQ' && m.body.includes('QQQ · USD 200') && m.body.includes('12-02 最新 +2.00%，510.00')));
+  assert.ok(sent.some(m => m.title === '定投提醒 · 021000' && m.body.includes('021000 · CNY 500') && m.body.includes('12-01 净值 +0.60%，2.1200')));
+  assert.ok(sent.some(m => m.title === '定投提醒 · SPY' && m.body === 'SPY · USD 300，请按计划手动操作。'));
+
+  // Multi-page Eastmoney 1-year high & purchaseStatus (pageSize capped <= 20)
+  const { fetchDrawdownSignal } = await import('../server/fund-nav.js');
+  const seenSizes = [];
+  const multiPageFetcher = async (url) => {
+    const parsed = new URL(String(url));
+    seenSizes.push(Number(parsed.searchParams.get('pageSize')));
+    const pageIndex = Number(parsed.searchParams.get('pageIndex'));
+    if (pageIndex === 1) {
+      const page1 = Array.from({ length: 20 }, (_, i) => ({
+        FSRQ: `2026-11-${String(20 - i).padStart(2, '0')}`,
+        DWJZ: i === 0 ? '2.0000' : '2.1000',
+        JZZZL: i === 0 ? '-2.46' : '0.10',
+        SGZT: i === 0 ? '限制大额申购' : '开放申购',
+      }));
+      return Response.json({ Data: { LSJZList: page1 }, TotalCount: 40, ErrCode: 0 });
+    }
+    const page2 = Array.from({ length: 20 }, (_, i) => ({
+      FSRQ: `2026-10-${String(25 - i).padStart(2, '0')}`,
+      DWJZ: i === 5 ? '2.5000' : '2.2000',
+      JZZZL: '0.20',
+      SGZT: '开放申购',
+    }));
+    return Response.json({ Data: { LSJZList: page2 }, TotalCount: 40, ErrCode: 0 });
+  };
+  const fundSignal = await fetchDrawdownSignal('021000', multiPageFetcher);
+  assert.ok(seenSizes.every(size => size <= 20));
+  assert.equal(fundSignal.latestPrice, 2.0);
+  assert.equal(fundSignal.highPrice, 2.5);
+  assert.ok(Math.abs(fundSignal.drawdownPct - (-20)) < 1e-9);
+  assert.equal(fundSignal.changePct, -2.46);
+  assert.equal(fundSignal.purchaseStatus, '限制大额申购');
 
   // Upstream failure gracefully degrades to plain reminder without failing push
   const failCfg = { ...env, PLANS_DB: db() };

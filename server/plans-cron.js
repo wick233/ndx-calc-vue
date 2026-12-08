@@ -56,18 +56,28 @@ export async function sendDuePlans(env, now = Date.now(), deliver = sendNotifica
       const wantsQuote = row.notify_quote !== 0 && row.notify_quote !== false;
       const signal = (wantsDip || wantsQuote) ? await getSignal(row.symbol) : null;
       const quoteText = wantsQuote ? formatQuoteSummary(signal) : '';
+      const statusText = wantsQuote && signal?.purchaseStatus ? `（${signal.purchaseStatus}）` : '';
+      const digits = signal?.priceKind === 'nav' ? 4 : 2;
+      const highText = Number.isFinite(signal?.highPrice) && signal.highPrice > 0 ? ` ${signal.highPrice.toFixed(digits)}` : '';
 
-      let body = `${row.symbol} · ${row.currency} ${row.amount}${quoteText ? `（${quoteText}）` : ''}，请按计划手动操作。`;
+      let headline = `${row.symbol} · ${row.currency} ${row.amount}${statusText}，请按计划手动操作。`;
+      let detailLine = '';
       if (wantsDip && signal && Number.isFinite(signal.drawdownPct)) {
         if (signal.drawdownPct <= -dipThreshold) {
           const boosted = Math.round(Number(row.amount) * dipMultiplier * 100) / 100;
-          body = `${row.symbol} · 距近1年高点回撤 ${signal.drawdownPct.toFixed(1)}%（已达 -${dipThreshold}% 加仓阈值${quoteText ? `，${quoteText}` : ''}），建议按 ×${dipMultiplier} 买入 ${row.currency} ${boosted}（常规 ${row.amount}）。`;
+          headline = `${row.symbol} · 建议加仓 ×${dipMultiplier} 买入 ${row.currency} ${boosted}（常规 ${row.amount}）${statusText}`;
+          detailLine = [quoteText, `距近1年高点${highText}回撤 ${signal.drawdownPct.toFixed(1)}%（已达 -${dipThreshold}% 阈值）`].filter(Boolean).join('｜');
         } else {
-          body = `${row.symbol} · ${row.currency} ${row.amount}（距近1年高点回撤 ${signal.drawdownPct.toFixed(1)}%，未触发 -${dipThreshold}% 加仓阈值${quoteText ? `，${quoteText}` : ''}），请按计划手动操作。`;
+          detailLine = [quoteText, `距近1年高点${highText}回撤 ${signal.drawdownPct.toFixed(1)}%（未触发 -${dipThreshold}% 阈值）`].filter(Boolean).join('｜');
         }
+      } else if (wantsQuote && signal) {
+        const ddText = Number.isFinite(signal.drawdownPct) ? `近1年回撤 ${signal.drawdownPct.toFixed(1)}%` : '';
+        detailLine = [quoteText, ddText].filter(Boolean).join('｜');
       }
+      const body = detailLine ? `${headline}\n${detailLine}` : headline;
+
       await deliver(env, {
-        id: `${row.id}-${row.next_at}`, title: '定投提醒',
+        id: `${row.id}-${row.next_at}`, title: `定投提醒 · ${row.symbol}`,
         body,
       });
       await db.prepare(`UPDATE plans SET next_at=?,retry_at=0,claim=NULL WHERE id=? AND claim=?`)

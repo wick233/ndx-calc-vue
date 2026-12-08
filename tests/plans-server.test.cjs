@@ -421,11 +421,14 @@ test('Cron attaches dated daily change for regular plans, caches per run, suppor
   assert.equal(qqq1.notifyQuote, true);
   assert.equal(mutedPlan.notifyQuote, false);
 
+  // Add a priced check-in for 021000 so Cron push includes personal holding & P&L
+  await handlePlans(request(`/api/plans/${fundPlan.id}/checkins`, 'POST', { amount: 1000, unitPrice: 2.0 }), cfg, deps);
+
   let fetchCalls = 0;
   const quoteFetcher = async (url) => {
     fetchCalls++;
     if (String(url).includes('eastmoney')) {
-      return Response.json({ Data: { LSJZList: [{ FSRQ: '2026-12-01', DWJZ: '2.1200', JZZZL: '0.60' }] }, ErrCode: 0 });
+      return Response.json({ Data: { LSJZList: [{ FSRQ: '2026-12-01', DWJZ: '2.1200', JZZZL: '0.60', SGZT: '限制大额申购' }] }, ErrCode: 0 });
     }
     return Response.json({
       chart: {
@@ -440,11 +443,22 @@ test('Cron attaches dated daily change for regular plans, caches per run, suppor
   const sent = [];
   await sendDuePlans(cfg, qqq1.nextAt, async (_env, msg) => { sent.push(msg); }, quoteFetcher);
   assert.equal(sent.length, 4);
-  // Two QQQ plans + one 021000 plan; SPY has notifyQuote=false -> only 2 upstream fetches!
+  // Two QQQ plans + one 021000 plan (reuses cached QQQ benchmark); SPY has notifyQuote=false -> only 2 upstream fetches!
   assert.equal(fetchCalls, 2);
-  assert.ok(sent.some(m => m.title === '定投提醒 · QQQ' && m.body.includes('QQQ · USD 100') && m.body.includes('12-02 最新 +2.00%，510.00')));
-  assert.ok(sent.some(m => m.title === '定投提醒 · QQQ' && m.body.includes('QQQ · USD 200') && m.body.includes('12-02 最新 +2.00%，510.00')));
-  assert.ok(sent.some(m => m.title === '定投提醒 · 021000' && m.body.includes('021000 · CNY 500') && m.body.includes('12-01 净值 +0.60%，2.1200')));
+  const qqqMsg1 = sent.find(m => m.body.includes('买入 USD 100'));
+  assert.equal(qqqMsg1.title, '📈 定投提醒 · QQQ Invesco QQQ');
+  assert.equal(qqqMsg1.subtitle, '计划买入 USD 100 · 12-02 最新 +2.00%');
+  assert.equal(qqqMsg1.url, 'https://plans.example.com/plans');
+  assert.equal(qqqMsg1.level, 'active');
+  assert.ok(qqqMsg1.body.includes('12-02 最新 +2.00%，510.00'));
+  assert.ok(sent.some(m => m.body.includes('买入 USD 200') && m.body.includes('12-02 最新 +2.00%，510.00')));
+  const fundMsg = sent.find(m => m.body.includes('021000'));
+  assert.equal(fundMsg.title, '📈 定投提醒 · 021000 南方纳指100 I');
+  assert.ok(fundMsg.body.includes('限制大额申购'));
+  assert.ok(fundMsg.body.includes('12-01 净值 +0.60%，2.1200'));
+  assert.ok(fundMsg.body.includes('🇺🇸 隔夜基准：纳指100 (QQQ) 12-02 最新 +2.00%，510.00'));
+  assert.ok(fundMsg.body.includes('💼 我的持仓：已投 1 笔（CNY 1,000.00）｜均价 2.0000｜浮盈 +6.0%（+60.00 CNY）'));
+  assert.ok(fundMsg.body.includes('⏰ 下次提醒：'));
   assert.ok(sent.some(m => m.title === '定投提醒 · SPY' && m.body === 'SPY · USD 300，请按计划手动操作。'));
 
   // Multi-page Eastmoney 1-year high & purchaseStatus (pageSize capped <= 20)

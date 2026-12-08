@@ -133,6 +133,54 @@ export function findNavForDate(list, targetDate = '') {
   return { matched, latest };
 }
 
+const FUND_SIGNAL_META = {
+  '021000': { name: '南方纳指100 I', benchmarkSymbol: 'QQQ', benchmarkName: '纳指100 (QQQ)' },
+  '016452': { name: '南方纳指100 A', benchmarkSymbol: 'QQQ', benchmarkName: '纳指100 (QQQ)' },
+  '513650': { name: '标普500ETF南方', benchmarkSymbol: 'SPY', benchmarkName: '标普500 (SPY)' },
+  QQQ: { name: 'Invesco QQQ' },
+  SPY: { name: 'SPDR S&P 500' },
+};
+
+export function lookupFundSignalMeta(symbol) {
+  return typeof symbol === 'string' ? (FUND_SIGNAL_META[symbol.trim().toUpperCase()] || null) : null;
+}
+
+function computeSignalSeriesMetrics(prices, explicitChangePct = null, fallbackPrev = null) {
+  if (!Array.isArray(prices) || !prices.length) return null;
+  const latestPrice = prices[prices.length - 1];
+  const highPrice = Math.max(...prices);
+  const lowPrice = Math.min(...prices);
+  if (!(highPrice > 0) || !(latestPrice > 0)) return null;
+  const prevPrice = prices.length >= 2 ? prices[prices.length - 2] : fallbackPrev;
+  const changePct = Number.isFinite(explicitChangePct)
+    ? explicitChangePct
+    : (Number.isFinite(prevPrice) && prevPrice > 0 ? (latestPrice / prevPrice - 1) * 100 : null);
+  const change5dPct = prices.length >= 6 && prices[prices.length - 6] > 0
+    ? (latestPrice / prices[prices.length - 6] - 1) * 100
+    : null;
+  const change20dPct = prices.length >= 21 && prices[prices.length - 21] > 0
+    ? (latestPrice / prices[prices.length - 21] - 1) * 100
+    : null;
+  let ma20 = null;
+  let ma20DiffPct = null;
+  if (prices.length >= 20) {
+    const sum = prices.slice(-20).reduce((acc, v) => acc + v, 0);
+    ma20 = sum / 20;
+    if (ma20 > 0) ma20DiffPct = (latestPrice / ma20 - 1) * 100;
+  }
+  return {
+    drawdownPct: prices.length >= 2 ? (latestPrice / highPrice - 1) * 100 : null,
+    changePct,
+    change5dPct,
+    change20dPct,
+    ma20,
+    ma20DiffPct,
+    latestPrice,
+    highPrice,
+    lowPrice,
+  };
+}
+
 export async function fetchDrawdownSignal(symbol, fetcher = fetch) {
   if (typeof symbol !== 'string' || !symbol) return null;
   try {
@@ -155,18 +203,11 @@ export async function fetchDrawdownSignal(symbol, fetcher = fetch) {
         }
       }
       const list = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
-      const high = Math.max(...list.map(item => item.price));
       const latest = list[list.length - 1];
-      const prev = list.length >= 2 ? list[list.length - 2] : null;
-      if (!(high > 0) || !(latest.price > 0)) return null;
-      const changePct = Number.isFinite(latest.changePct)
-        ? latest.changePct
-        : (prev && prev.price > 0 ? (latest.price / prev.price - 1) * 100 : null);
+      const metrics = computeSignalSeriesMetrics(list.map(item => item.price), latest.changePct);
+      if (!metrics) return null;
       return {
-        drawdownPct: list.length >= 2 ? (latest.price / high - 1) * 100 : null,
-        changePct,
-        latestPrice: latest.price,
-        highPrice: high,
+        ...metrics,
         date: latest.date,
         purchaseStatus: latest.purchaseStatus || '',
         priceKind: 'nav',
@@ -192,19 +233,19 @@ export async function fetchDrawdownSignal(symbol, fetcher = fetch) {
         points.push({ close, ts: rawTimestamps[i] });
       }
       if (!points.length) return null;
-      const high = Math.max(...points.map(item => item.close));
       const latest = points[points.length - 1];
-      const prev = points.length >= 2 ? points[points.length - 2] : null;
       const metaPrev = Number(result?.meta?.chartPreviousClose);
-      const prevClose = prev ? prev.close : (Number.isFinite(metaPrev) && metaPrev > 0 ? metaPrev : null);
-      const changePct = prevClose ? (latest.close / prevClose - 1) * 100 : null;
+      const metrics = computeSignalSeriesMetrics(
+        points.map(item => item.close),
+        null,
+        Number.isFinite(metaPrev) && metaPrev > 0 ? metaPrev : null,
+      );
+      if (!metrics) return null;
       const date = Number.isFinite(latest.ts) ? new Date(latest.ts * 1000).toISOString().slice(0, 10) : '';
       return {
-        drawdownPct: points.length >= 2 ? (latest.close / high - 1) * 100 : null,
-        changePct,
-        latestPrice: latest.close,
-        highPrice: high,
+        ...metrics,
         date,
+        name: typeof result?.meta?.shortName === 'string' ? result.meta.shortName.trim() : '',
         priceKind: 'quote',
       };
     }

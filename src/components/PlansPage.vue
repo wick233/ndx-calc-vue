@@ -1533,31 +1533,48 @@ onMounted(() => {
       <section class="plans-panel" aria-labelledby="plans-list-title">
         <h2 id="plans-list-title" ref="listHeading" tabindex="-1">我的计划</h2>
         <p v-if="!plans.length">暂无定投计划。</p>
-        <article v-for="(plan, index) in plans" :key="plan.id" :aria-labelledby="`plan-title-${index}`">
-          <div class="plans-row">
-            <h3 :id="`plan-title-${index}`">{{ planDisplayTitle(plan) }}</h3>
-            <span v-if="plan.portfolio" class="plans-badge">组合</span>
-            <span class="plans-badge">{{ plan.active ? '已启用' : '已暂停' }}</span>
-            <span v-if="plan.dipThreshold" class="plans-badge">回撤≥{{ plan.dipThreshold }}% 提示×{{ plan.dipMultiplier || 2 }}</span>
+        <article v-for="(plan, index) in plans" :key="plan.id" :aria-label="planDisplayTitle(plan)">
+          <div class="plans-card-head">
+            <div class="plans-row">
+              <h3 :id="`plan-title-${index}`">{{ plan.portfolio ? '组合定投' : plan.symbol }}</h3>
+              <span v-if="plan.portfolio" class="sub plans-ratio-tag">
+                {{ plan.portfolio.legs.map(l => `${l.weightPct}%`).join(' / ') }}<template v-if="plan.portfolio.cashPct > 0"> / 现金 {{ plan.portfolio.cashPct }}%</template>
+              </span>
+            </div>
+            <div class="plans-row">
+              <span v-if="plan.portfolio" class="plans-badge">组合</span>
+              <span class="plans-badge">{{ plan.active ? '已启用' : '已暂停' }}</span>
+              <span v-if="plan.dipThreshold" class="plans-badge">回撤≥{{ plan.dipThreshold }}% 提示×{{ plan.dipMultiplier || 2 }}</span>
+            </div>
           </div>
-          <p>{{ amountFormat.format(plan.amount) }} {{ plan.currency }} · {{ frequencyLabel(plan) }} {{ plan.time }}</p>
+          <p class="plans-card-meta">
+            <strong>{{ amountFormat.format(plan.amount) }} {{ plan.currency }}</strong>
+            <span> · {{ frequencyLabel(plan) }} {{ plan.time }}</span>
+            <span class="sub"> · 下次提醒：<span>{{ nextReminder(plan.nextAt) }}</span></span>
+          </p>
+          <p v-if="!plan.portfolio && fundsByCode.has(plan.symbol)" class="sub">{{ fundsByCode.get(plan.symbol).name }}</p>
           <ul v-if="plan.portfolio?.legs?.length" class="plans-portfolio-legs">
-            <li v-for="leg in plan.portfolio.legs" :key="leg.symbol">
-              <span>
-                <strong>{{ leg.symbol }}</strong><template v-if="leg.label">（{{ leg.label }}）</template>
-                · {{ leg.weightPct }}% → {{ plan.currency }} {{ amountFormat.format(legAllocatedAmount(plan.amount, leg.weightPct)) }}
-              </span>
-              <span v-if="executionStats.get(plan.id)?.bySymbol?.[leg.symbol]?.totalShares > 0" class="sub">
-                均价 {{ priceFormat.format(executionStats.get(plan.id).bySymbol[leg.symbol].avgCost) }}
-                · {{ sharesFormat.format(executionStats.get(plan.id).bySymbol[leg.symbol].totalShares) }} 份
-              </span>
+            <li v-for="leg in plan.portfolio.legs" :key="leg.symbol" class="plans-portfolio-leg">
+              <div class="plans-leg-name">
+                <strong>{{ leg.symbol }}</strong>
+                <span v-if="leg.label" class="sub">{{ leg.label }}</span>
+              </div>
+              <div class="plans-leg-right">
+                <span class="plans-leg-pct">{{ leg.weightPct }}%</span>
+                <strong class="plans-leg-amt">{{ plan.currency }} {{ amountFormat.format(legAllocatedAmount(plan.amount, leg.weightPct)) }}</strong>
+                <span v-if="executionStats.get(plan.id)?.bySymbol?.[leg.symbol]?.totalShares > 0" class="sub plans-leg-pos">
+                  均价 {{ priceFormat.format(executionStats.get(plan.id).bySymbol[leg.symbol].avgCost) }} · {{ sharesFormat.format(executionStats.get(plan.id).bySymbol[leg.symbol].totalShares) }} 份
+                </span>
+              </div>
             </li>
-            <li v-if="plan.portfolio.cashPct > 0" class="sub">
-              现金留存 · {{ plan.portfolio.cashPct }}% → {{ plan.currency }} {{ amountFormat.format(legAllocatedAmount(plan.amount, plan.portfolio.cashPct)) }}
+            <li v-if="plan.portfolio.cashPct > 0" class="plans-portfolio-leg plans-leg-cash">
+              <span class="sub">现金留存</span>
+              <div class="plans-leg-right">
+                <span class="plans-leg-pct">{{ plan.portfolio.cashPct }}%</span>
+                <span class="plans-leg-amt sub">{{ plan.currency }} {{ amountFormat.format(legAllocatedAmount(plan.amount, plan.portfolio.cashPct)) }}</span>
+              </div>
             </li>
           </ul>
-          <p v-else-if="fundsByCode.has(plan.symbol)">{{ fundsByCode.get(plan.symbol).name }}</p>
-          <p>下次提醒：<span>{{ nextReminder(plan.nextAt) }}</span></p>
           <p v-if="executionStats.has(plan.id)" class="sub">
             已打卡 {{ executionStats.get(plan.id).count }} 次 · 累计实投 {{ amountFormat.format(executionStats.get(plan.id).total) }} {{ plan.currency }}
             <template v-if="executionStats.get(plan.id).totalSold > 0">
@@ -1594,7 +1611,7 @@ onMounted(() => {
             </template>
           </p>
           <FundDisclosure v-if="!plan.portfolio && fundsByCode.has(plan.symbol)" :key="plan.symbol" :fund="fundsByCode.get(plan.symbol)" />
-          <div class="plans-row">
+          <div class="plans-row plans-card-actions">
             <button type="button" class="btn" :disabled="pending" @click="openCheckin(plan)">已买入打卡</button>
             <button type="button" class="btn" :disabled="pending" @click="editPlan(plan)">编辑</button>
             <a class="btn" href="/" @click="sendPlanToCalculator(plan)">测算收益</a>
@@ -1697,17 +1714,25 @@ onMounted(() => {
                   <strong>组合配置（统一管理、合并为 1 条推送）</strong>
                   <button v-if="form.portfolioLegs.length < 6" type="button" class="btn plans-mini-btn" @click="addPortfolioLeg">+ 添加标的</button>
                 </div>
+                <div class="plans-portfolio-head" aria-hidden="true">
+                  <span>标的代码</span>
+                  <span>名称（可选）</span>
+                  <span>权重</span>
+                  <span>分配金额</span>
+                  <span></span>
+                </div>
                 <div v-for="(leg, idx) in form.portfolioLegs" :key="idx" class="plans-portfolio-row">
                   <input v-model="leg.symbol" type="text" autocapitalize="characters" spellcheck="false" aria-label="组合标的代码" placeholder="代码如 021000">
-                  <input v-model="leg.label" type="text" maxlength="24" aria-label="组合标的名称" placeholder="备注名称（可选）">
+                  <input v-model="leg.label" type="text" maxlength="24" aria-label="组合标的名称" placeholder="备注名称">
                   <label class="plans-weight-field">
                     <input v-model="leg.weightPct" type="number" step="0.1" min="0.1" max="100" aria-label="组合权重百分比">
                     <span>%</span>
                   </label>
                   <span class="sub plans-leg-amt">→ {{ form.currency }} {{ amountFormat.format(legAllocatedAmount(form.amount, leg.weightPct)) }}</span>
-                  <button v-if="form.portfolioLegs.length > 1" type="button" class="btn plans-mini-btn" @click="removePortfolioLeg(idx)">移除</button>
+                  <button v-if="form.portfolioLegs.length > 1" type="button" class="btn plans-mini-btn plans-leg-del" @click="removePortfolioLeg(idx)">移除</button>
+                  <span v-else></span>
                 </div>
-                <p class="sub">
+                <p class="sub" style="margin:2px 0 0">
                   股票权重合计 {{ portfolioWeightSum }}% · 现金留存 {{ portfolioCashPct }}%（{{ form.currency }} {{ amountFormat.format(legAllocatedAmount(form.amount, portfolioCashPct)) }}，不建定投计划，留作现金储备）
                 </p>
               </div>
@@ -2032,37 +2057,79 @@ onMounted(() => {
   color: var(--page);
   border-color: var(--text-primary);
 }
-.plans-portfolio-legs {
-  margin: 4px 0 8px;
-  padding-inline-start: 1.2em;
-  display: grid;
-  gap: 4px;
-  font-size: 13px;
-}
-.plans-portfolio-legs li {
+.plans-card-head {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
+  align-items: center;
   gap: 8px;
+  margin-bottom: 6px;
 }
-.plans-portfolio-row {
+.plans-ratio-tag { font: 500 12px var(--font-mono); }
+.plans-card-meta { margin: 4px 0 8px !important; font-size: 14px; }
+.plans-card-meta strong { font-family: var(--font-mono); }
+.plans-card-actions { margin-top: 10px; }
+.plans-portfolio-legs {
+  margin: 8px 0 10px;
+  padding: 8px 12px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.plans-portfolio-leg {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.plans-portfolio-leg:last-child { padding-bottom: 0; border-bottom: 0; }
+.plans-leg-name { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.plans-leg-right { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-left: auto; }
+.plans-leg-pct {
+  font: 500 12px var(--font-mono);
+  color: var(--text-secondary);
+  min-width: 38px;
+  text-align: right;
+}
+.plans-leg-amt { font: 600 13px var(--font-mono); white-space: nowrap; }
+.plans-leg-pos { font-size: 12px; }
+.plans-portfolio-head,
+.plans-portfolio-row {
+  display: grid;
+  grid-template-columns: minmax(82px, 1fr) minmax(90px, 1.1fr) 90px minmax(92px, auto) 56px;
   align-items: center;
   gap: 8px;
 }
-.plans-portfolio-row input[type="text"] {
-  flex: 1;
-  min-width: 110px;
+.plans-portfolio-head {
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 0 2px;
 }
 .plans-weight-field {
   display: inline-flex !important;
   align-items: center;
   gap: 4px;
-  width: auto !important;
 }
-.plans-weight-field input { width: 78px !important; }
-.plans-leg-amt { font: 13px var(--font-mono); white-space: nowrap; }
+.plans-weight-field input { width: 100%; min-width: 0; }
+@media (max-width: 560px) {
+  .plans-portfolio-head { display: none; }
+  .plans-portfolio-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-1);
+  }
+  .plans-portfolio-row .plans-leg-amt { justify-self: end; }
+  .plans-portfolio-row .plans-leg-del { grid-column: 1 / -1; justify-self: end; }
+}
 .plans-import-box {
   margin: 10px 0 14px;
   padding: 12px;

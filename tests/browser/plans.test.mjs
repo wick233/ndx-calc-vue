@@ -496,6 +496,31 @@ test('converts draft amount proportionally when switching frequency in plans', (
   assert.equal(await page.locator('#plan-weekday, #plan-monthday').count(), 0);
 }));
 
+test('splits mix calculator weights into NDX/SPX plan legs and creates all stock plans', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  let nextId = 1;
+  mockApi(route => {
+    const req = route.request();
+    if (req.method() === 'GET') return route.fulfill({ json: { plans: [], barkConfigured: false } });
+    return route.fulfill({ status: 201, json: { plan: { id: `mix-${nextId++}`, ...req.postDataJSON(), active: true, nextAt: null } } });
+  });
+  await page.goto(origin);
+  await page.locator('#idxseg button[data-idx="mix"]').click();
+  await page.locator('#b_to_plan').click();
+  await page.waitForURL(`${origin}/plans`);
+  const mixBox = page.getByRole('region', { name: '组合定投拆解' });
+  await mixBox.waitFor();
+  await mixBox.getByText(/纳指 100（021000）· 60% → CNY 2,500\.2/).waitFor();
+  await mixBox.getByText(/标普 500（513650）· 30% → CNY 1,250\.1/).waitFor();
+  await mixBox.getByText(/现金留存 · 10% → CNY 416\.7/).waitFor();
+  await mixBox.getByRole('button', { name: /一键创建全部股票计划/ }).click();
+  await page.getByRole('status').filter({ hasText: '已按组合权重创建 2 条定投计划。' }).waitFor();
+  const created = requests.filter(r => r.method === 'POST').map(r => ({ symbol: r.body.symbol, amount: r.body.amount }));
+  assert.deepEqual(created, [
+    { symbol: '021000', amount: 2500.2 },
+    { symbol: '513650', amount: 1250.1 },
+  ]);
+}));
+
 test('records priced check-ins with latest close, computes ledger P&L, and supports daily plans', () => withPage(async ({ page, origin, requests, mockApi }) => {
   const planId = '11111111-1111-4111-8111-111111111111';
   let plans = [{ id: planId, symbol: 'QQQ', amount: 500, currency: 'USD', frequency: 'daily', day: 1, time: '09:00', active: true, nextAt: Date.parse('2026-12-03T01:00:00Z') }];

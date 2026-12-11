@@ -1,7 +1,7 @@
 import { absIndexOf, ymLabel, endAbs } from './core/calendar.js';
 import { fxApply, buildMixData, runBacktest, btPath, btMixPath, backtestSpecificStart } from './core/backtest.js';
 import { NDX_START, NDX_END, NDX_CLOSE, SPX_START, SPX_END, SPX_CLOSE } from './data/fallback.js';
-import { storePlanDraft, consumeCalcDraft } from './data/market-plan.js';
+import { buildMixPlanDraft, storePlanDraft, consumeCalcDraft } from './data/market-plan.js';
 
 // 过渡层：Vue 管理页面结构；尚未迁移的交互与图表在组件挂载后初始化。
 export function mountCalculator() {
@@ -1634,10 +1634,14 @@ export function mountCalculator() {
   if (toPlanLink) {
     toPlanLink.addEventListener("click", function () {
       var key = idxKey();
-      var symbol = key === "qqq" ? "QQQ" : key === "spx" ? "513650" : "021000";
       var rawAmt = parseFloat(el.mon.n.value);
       var freq = SIMPLE.frequency.value === "daily" ? "daily" : SIMPLE.frequency.value === "weekly" ? "weekly" : "monthly";
       var amount = isFinite(rawAmt) && rawAmt > 0 ? Math.round(rawAmt * 100) / 100 : 1000;
+      if (key === "mix") {
+        storePlanDraft(buildMixPlanDraft(amount, freq, mixWeights()));
+        return;
+      }
+      var symbol = key === "qqq" ? "QQQ" : key === "spx" ? "513650" : "021000";
       storePlanDraft({
         symbol: symbol,
         amount: amount,

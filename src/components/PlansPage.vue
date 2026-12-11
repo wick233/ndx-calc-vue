@@ -74,6 +74,7 @@ const calcDefaults = loadCalculatorDefaults();
 const previewRate = ref(String(calcDefaults.rate));
 const previewYears = ref(10);
 const includeCurrentHolding = ref(true);
+const mixDraft = ref(null);
 
 const selectedFund = computed(() => fundsByCode.get(form.value.symbol.trim()));
 const anyNotifyConfigured = computed(() => barkConfigured.value || webhookConfigured.value);
@@ -482,11 +483,15 @@ async function loadPlans(feedback = '') {
         day: 1,
       };
       previousFrequency.value = nextFrequency;
+      mixDraft.value = draft.mixBreakdown?.items?.length
+        ? { ...draft.mixBreakdown, items: draft.mixBreakdown.items.map(item => ({ ...item, done: false })) }
+        : null;
       syncMonthlyBudgetFromAmount();
       if (window.location.search) window.history.replaceState(null, '', '/plans');
       await nextTick();
       symbolField.value?.focus();
     } else if (urlSelection) {
+      mixDraft.value = null;
       form.value = { ...newPlan(), symbol: urlSelection.symbol, currency: urlSelection.currency };
       previousFrequency.value = form.value.frequency;
       syncMonthlyBudgetFromAmount();
@@ -627,6 +632,56 @@ function chooseFund(event) {
   if (fund) form.value.currency = 'CNY';
 }
 
+function scaledMixAmount(item) {
+  if (!mixDraft.value) return item.amount;
+  const fromPeriods = periodsPerYear[mixDraft.value.frequency] || 12;
+  const toPeriods = periodsPerYear[form.value.frequency] || 12;
+  return Math.round(item.amount * (fromPeriods / toPeriods) * 100) / 100;
+}
+
+function applyMixLeg(item) {
+  form.value.symbol = item.symbol;
+  form.value.amount = String(scaledMixAmount(item));
+  form.value.currency = item.currency;
+  syncMonthlyBudgetFromAmount();
+  error.value = '';
+}
+
+function createMixPlans() {
+  if (pending.value || !mixDraft.value) return;
+  const todo = mixDraft.value.items.filter(item => !item.done);
+  if (!todo.length) {
+    mixDraft.value = null;
+    return;
+  }
+  feedbackArea.value = 'form';
+  status.value = '';
+  const payloads = todo.map(item => {
+    const amt = scaledMixAmount(item);
+    return {
+      ...planFields(form.value),
+      symbol: item.symbol,
+      amount: amt,
+      currency: item.currency,
+    };
+  });
+  for (const payload of payloads) {
+    const msg = validationError(payload, String(payload.amount));
+    if (msg) {
+      error.value = msg;
+      return;
+    }
+  }
+  return mutate('form', async () => {
+    for (const payload of payloads) {
+      await savePlan(payload, null);
+    }
+    mixDraft.value = null;
+    resetForm();
+    return `已按组合权重创建 ${payloads.length} 条定投计划。`;
+  }, '无法创建组合计划，请稍后重试。');
+}
+
 function submitPlan() {
   if (pending.value) return;
   feedbackArea.value = 'form';
@@ -642,6 +697,18 @@ function submitPlan() {
   const existing = editing.value;
   return mutate('form', async () => {
     await savePlan(payload, existing);
+    if (!existing && mixDraft.value) {
+      mixDraft.value = {
+        ...mixDraft.value,
+        items: mixDraft.value.items.map(item => (item.symbol === payload.symbol ? { ...item, done: true } : item)),
+      };
+      const nextLeg = mixDraft.value.items.find(item => !item.done);
+      if (nextLeg) {
+        applyMixLeg(nextLeg);
+        return `已创建 ${payload.symbol}，已自动填入下一项 ${nextLeg.symbol}。`;
+      }
+      mixDraft.value = null;
+    }
     resetForm();
     return existing ? '计划已更新。' : '计划已创建。';
   }, '无法保存计划，请稍后重试。');
@@ -1253,6 +1320,27 @@ onMounted(() => {
 
       <section class="plans-panel" aria-labelledby="plans-form-title">
         <h2 id="plans-form-title">{{ editing ? `编辑 ${editing.symbol} 计划` : '新建计划' }}</h2>
+        <div v-if="mixDraft && !editing" class="plans-mix-box" role="region" aria-label="组合定投拆解">
+          <div class="plans-checkins-head">
+            <strong>来自组合计算器（总投入 CNY {{ amountFormat.format(mixDraft.totalAmount) }} · 已按权重拆解）</strong>
+            <button type="button" class="btn plans-mini-btn" @click="mixDraft = null">收起</button>
+          </div>
+          <ul class="plans-mix-list">
+            <li v-for="item in mixDraft.items" :key="item.key">
+              <span>{{ item.label }}（<code>{{ item.symbol }}</code>）· {{ item.weightPct }}% → {{ item.currency }} {{ amountFormat.format(scaledMixAmount(item)) }}</span>
+              <span v-if="item.done" class="plans-badge">已创建</span>
+              <button v-else type="button" class="btn plans-mini-btn" :disabled="pending" @click="applyMixLeg(item)">填入表单</button>
+            </li>
+            <li v-if="mixDraft.cashWeightPct > 0" class="sub">
+              现金留存 · {{ mixDraft.cashWeightPct }}% → CNY {{ amountFormat.format(scaledMixAmount({ amount: mixDraft.cashAmount })) }}（不建定投计划，留作现金/补仓储备）
+            </li>
+          </ul>
+          <div v-if="mixDraft.items.some(item => !item.done)" class="plans-row">
+            <button type="button" class="btn" :disabled="pending" @click="createMixPlans">
+              一键创建全部股票计划（{{ mixDraft.items.filter(item => !item.done).map(item => item.symbol).join(' + ') }}）
+            </button>
+          </div>
+        </div>
         <form novalidate @submit.prevent="submitPlan">
           <fieldset :disabled="pending" aria-labelledby="plans-form-title">
             <div class="plans-fields">
@@ -1543,6 +1631,29 @@ onMounted(() => {
 .plans-projection-main small { color: var(--text-secondary); font-size: 12px; }
 .plans-projection-main strong { margin-top: 2px; font: 600 15px var(--font-mono); }
 .plans-projection-foot { justify-content: space-between; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+.plans-mix-box {
+  margin: 10px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+  display: grid;
+  gap: 8px;
+}
+.plans-mix-list {
+  margin: 0;
+  padding-inline-start: 1.2em;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.plans-mix-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .plans-import-box {
   margin: 10px 0 14px;
   padding: 12px;

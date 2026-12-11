@@ -95,6 +95,7 @@ const initialCheckinTiming = ref(defaultTradeTiming());
 const initialCheckinPrice = ref('');
 const calcDefaults = loadCalculatorDefaults();
 const previewRate = ref(String(calcDefaults.rate));
+const previewHorizonYears = [5, 10, 15, 20];
 const previewYears = ref(10);
 const includeCurrentHolding = ref(true);
 
@@ -386,7 +387,7 @@ const formProjection = computed(() => {
   const annualRatePct = Number.isFinite(rate) && rate >= -10 && rate <= 30 ? rate : 12;
   const feePct = formFeePct.value;
   const main = projectPlanCompounding({ lump, monthly, annualRatePct, feePct, years: previewYears.value });
-  const horizons = [5, 10, 20].map(years => projectPlanCompounding({ lump, monthly, annualRatePct, feePct, years }));
+  const horizons = previewHorizonYears.map(years => projectPlanCompounding({ lump, monthly, annualRatePct, feePct, years }));
   return { lump, monthly, annualRatePct, feePct, main, horizons };
 });
 
@@ -1753,7 +1754,7 @@ onMounted(() => {
                     <span>%</span>
                   </label>
                   <div class="plans-row" role="group" aria-label="预估年限">
-                    <button v-for="y in [5, 10, 20]" :key="y" type="button" class="btn plans-mini-btn" :aria-pressed="previewYears === y" @click="previewYears = y">{{ y }}年</button>
+                    <button v-for="y in previewHorizonYears" :key="y" type="button" class="btn plans-mini-btn" :aria-pressed="previewYears === y" @click="previewYears = y">{{ y }}年</button>
                   </div>
                 </div>
               </div>

@@ -881,7 +881,9 @@ test('supports editing monthly budget bidirectionally, QDII limit warning, live 
   assert.equal(await amountInput.inputValue(), '150');
   assert.equal(await page.getByText(/已超过 021000 单日限额/).count(), 0);
 
-  // Switch preview horizon to 20 years and jump to calculator
+  // Switch preview horizon to 15 then 20 years and jump to calculator
+  await page.getByRole('button', { name: '15年' }).click();
+  await page.getByText('15 年后预计市值').waitFor();
   await page.getByRole('button', { name: '20年' }).click();
   await page.getByText('20 年后预计市值').waitFor();
   await page.getByRole('link', { name: /带入计算器看完整历史回测/ }).click();

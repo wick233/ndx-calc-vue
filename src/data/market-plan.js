@@ -50,38 +50,40 @@ export function buildMixPlanDraft(totalAmount, frequency, weights) {
   const amount = Number.isFinite(totalAmount) && totalAmount > 0 ? Math.round(totalAmount * 100) / 100 : 1000;
   const freq = frequency === 'daily' ? 'daily' : frequency === 'weekly' ? 'weekly' : 'monthly';
   const [wNdx = 0.6, wSpx = 0.3, wCash = 0.1] = Array.isArray(weights) ? weights : [0.6, 0.3, 0.1];
-  const legs = [
-    { key: 'ndx', label: '纳指 100', symbol: '021000', ratio: wNdx },
-    { key: 'spx', label: '标普 500', symbol: '513650', ratio: wSpx },
+  const rawLegs = [
+    { symbol: '021000', label: '纳指 100', ratio: wNdx },
+    { symbol: '513650', label: '标普 500', ratio: wSpx },
   ];
-  const items = [];
-  for (const leg of legs) {
-    const legAmount = Math.round(amount * leg.ratio * 100) / 100;
-    if (leg.ratio > 0 && legAmount > 0) {
-      items.push({
-        key: leg.key,
-        label: leg.label,
+  const legs = [];
+  for (const leg of rawLegs) {
+    const weightPct = Math.round(leg.ratio * 1000) / 10;
+    if (weightPct > 0) {
+      legs.push({
         symbol: leg.symbol,
-        weightPct: Math.round(leg.ratio * 1000) / 10,
-        amount: legAmount,
-        currency: 'CNY',
+        weightPct,
+        label: leg.label,
       });
     }
   }
-  const cashWeightPct = Math.max(0, Math.round(wCash * 1000) / 10);
-  const cashAmount = Math.max(0, Math.round(amount * wCash * 100) / 100);
-  const primary = items[0] || { symbol: '021000', amount, currency: 'CNY' };
-  return {
-    symbol: primary.symbol,
-    amount: primary.amount,
-    currency: primary.currency,
-    frequency: freq,
-    mixBreakdown: {
-      totalAmount: amount,
+  const cashPct = Math.max(0, Math.round(wCash * 1000) / 10);
+  if (!legs.length) {
+    return {
+      mode: 'single',
+      symbol: '021000',
+      amount,
+      currency: 'CNY',
       frequency: freq,
-      items,
-      cashWeightPct,
-      cashAmount,
+    };
+  }
+  return {
+    mode: 'portfolio',
+    symbol: 'PORTFOLIO',
+    amount,
+    currency: 'CNY',
+    frequency: freq,
+    portfolio: {
+      legs,
+      cashPct,
     },
   };
 }

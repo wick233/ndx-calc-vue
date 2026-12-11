@@ -4,7 +4,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 
-function db(withPriceMigration = true, withWatchlistMigration = true, withNavDateMigration = withPriceMigration, withSideAndDip = withNavDateMigration, withNotifyQuote = withSideAndDip) {
+function db(withPriceMigration = true, withWatchlistMigration = true, withNavDateMigration = withPriceMigration, withSideAndDip = withNavDateMigration, withNotifyQuote = withSideAndDip, withPortfolio = withNotifyQuote) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0001_plans.sql'), 'utf8'));
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0003_plan_executions.sql'), 'utf8'));
@@ -22,6 +22,9 @@ function db(withPriceMigration = true, withWatchlistMigration = true, withNavDat
   }
   if (withNotifyQuote) {
     sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0008_plan_notify_quote.sql'), 'utf8'));
+  }
+  if (withPortfolio) {
+    sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0009_plan_portfolio.sql'), 'utf8'));
   }
   return { prepare(sql) { return { bind(...args) {
     const stmt = sqlite.prepare(sql);
@@ -501,7 +504,102 @@ test('Cron attaches dated daily change for regular plans, caches per run, suppor
   assert.deepEqual(failSent, ['NVDA · USD 100，请按计划手动操作。']);
 
   // Backwards compatibility when 0008 migration is not yet applied
-  const legacyCfg = { ...env, PLANS_DB: db(true, true, true, true, false) };
+  const legacyCfg = { ...env, PLANS_DB: db(true, true, true, true, false, false) };
   const legacyRes = await handlePlans(request('/api/plans', 'POST', { ...plan, notifyQuote: false }), legacyCfg, deps);
   assert.equal(legacyRes.status, 201);
+});
+
+test('Portfolio plan persists as one record, supports proportional batch check-in, and sends 1 unified Cron notification', async () => {
+  const { handlePlans } = await import('../server/plans-api.js');
+  const { sendDuePlans } = await import('../server/plans-cron.js');
+  const cfg = { ...env, PLANS_DB: db() };
+  const deps = { authenticate: async () => true, now: () => now };
+
+  const pfInput = {
+    symbol: 'PORTFOLIO',
+    amount: 1000,
+    currency: 'CNY',
+    frequency: 'monthly',
+    day: 3,
+    time: '09:00',
+    dipThreshold: 15,
+    dipMultiplier: 2,
+    portfolio: {
+      legs: [
+        { symbol: '021000', weightPct: 60, label: '纳指 100' },
+        { symbol: '513650', weightPct: 30, label: '标普 500' },
+      ],
+      cashPct: 10,
+    },
+  };
+
+  // Unmigrated DB returns clear 503 for portfolio plan creation
+  const unmigrated = { ...env, PLANS_DB: db(true, true, true, true, true, false) };
+  const errRes = await handlePlans(request('/api/plans', 'POST', pfInput), unmigrated, deps);
+  assert.equal(errRes.status, 503);
+
+  // Create single portfolio plan
+  const createdRes = await handlePlans(request('/api/plans', 'POST', pfInput), cfg, deps);
+  assert.equal(createdRes.status, 201);
+  const { plan: pf } = await createdRes.json();
+  assert.equal(pf.symbol, 'PORTFOLIO');
+  assert.deepEqual(pf.portfolio, pfInput.portfolio);
+
+  // Batch proportional buy check-in + single-leg priced check-in
+  const batchRes = await handlePlans(
+    request(`/api/plans/${pf.id}/checkins`, 'POST', {
+      items: [
+        { symbol: '021000', amount: 600, unitPrice: 2.0 },
+        { symbol: '513650', amount: 300, unitPrice: 1.5 },
+      ],
+    }),
+    cfg,
+    deps,
+  );
+  assert.equal(batchRes.status, 201);
+  const batchBody = await batchRes.json();
+  assert.equal(batchBody.executions.length, 2);
+  assert.equal(batchBody.executionSummary[0].totalAmount, 900);
+  assert.equal(batchBody.executionSummary[0].bySymbol['021000'].avgCost, 2);
+  assert.equal(batchBody.executionSummary[0].bySymbol['513650'].avgCost, 1.5);
+
+  // Reject symbol not in portfolio
+  const badSymRes = await handlePlans(
+    request(`/api/plans/${pf.id}/checkins`, 'POST', { symbol: 'QQQ', amount: 100 }),
+    cfg,
+    deps,
+  );
+  assert.equal(badSymRes.status, 400);
+
+  // Cron sends ONE unified notification containing both legs, cash reserve, benchmarks, and per-leg P&L
+  const unifiedFetcher = async (url) => {
+    const s = String(url);
+    if (s.includes('fundCode=021000')) {
+      return Response.json({ Data: { LSJZList: [{ FSRQ: '2026-12-01', DWJZ: '2.1000', JZZZL: '-1.50', SGZT: '限制大额申购' }] }, ErrCode: 0 });
+    }
+    if (s.includes('fundCode=513650')) {
+      return Response.json({ Data: { LSJZList: [{ FSRQ: '2026-12-01', DWJZ: '1.6500', JZZZL: '0.80', SGZT: '开放申购' }] }, ErrCode: 0 });
+    }
+    return Response.json({
+      chart: {
+        result: [{
+          timestamp: [Date.parse('2026-12-01T00:00:00Z') / 1000, Date.parse('2026-12-02T00:00:00Z') / 1000],
+          indicators: { quote: [{ close: [500, 510] }] },
+        }],
+      },
+    });
+  };
+  const sent = [];
+  await sendDuePlans(cfg, pf.nextAt, async (_env, msg) => { sent.push(msg); }, unifiedFetcher);
+  assert.equal(sent.length, 1);
+  const msg = sent[0];
+  assert.match(msg.title, /组合定投提醒.*纳指 100 60% \/ 标普 500 30%/);
+  assert.ok(msg.body.includes('021000 · 60%'));
+  assert.ok(msg.body.includes('买入 CNY 600.00'));
+  assert.ok(msg.body.includes('513650 · 30%'));
+  assert.ok(msg.body.includes('买入 CNY 300.00'));
+  assert.ok(msg.body.includes('现金留存 (10%)：CNY 100.00'));
+  assert.ok(msg.body.includes('隔夜基准'));
+  assert.ok(msg.body.includes('021000 均价 2.0000（浮盈 +5.0%）'));
+  assert.ok(msg.body.includes('513650 均价 1.5000（浮盈 +10.0%）'));
 });

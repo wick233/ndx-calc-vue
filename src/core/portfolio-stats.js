@@ -84,62 +84,78 @@ export function computePortfolioDashboard({
   for (const plan of plans) {
     const stat = summaryMap.get(plan.id);
     if (!stat) continue;
-    const quote = quotesBySymbol[plan.symbol];
-    const shares = Number(stat.totalShares) || 0;
-    const costBasis = Number(stat.pricedAmount) || 0;
-    const realized = Number(stat.realizedPnl) || 0;
-    if (shares <= 0 && realized === 0) continue;
+    const entries = plan.portfolio?.legs?.length && stat.bySymbol && Object.keys(stat.bySymbol).length
+      ? Object.values(stat.bySymbol).map(legStat => ({
+          symbol: legStat.symbol,
+          shares: Number(legStat.totalShares) || 0,
+          costBasis: Number(legStat.pricedAmount) || 0,
+          realized: Number(legStat.realizedPnl) || 0,
+          avgCost: legStat.avgCost,
+        }))
+      : [{
+          symbol: plan.symbol,
+          shares: Number(stat.totalShares) || 0,
+          costBasis: Number(stat.pricedAmount) || 0,
+          realized: Number(stat.realizedPnl) || 0,
+          avgCost: stat.avgCost,
+        }];
 
-    const hasQuote = Boolean(quote && Number.isFinite(quote.price) && quote.price > 0);
-    const marketValue = shares > 0 && hasQuote ? shares * quote.price : null;
-    const unrealized = marketValue != null ? marketValue - costBasis : null;
-    const totalPnl = (unrealized ?? 0) + realized;
-    const returnPct = costBasis > 0 && marketValue != null ? (unrealized / costBasis) * 100 : null;
+    for (const entry of entries) {
+      const { symbol, shares, costBasis, realized, avgCost } = entry;
+      const quote = quotesBySymbol[symbol];
+      if (shares <= 0 && realized === 0) continue;
 
-    let dailyPnl = null;
-    if (marketValue != null && shares > 0) {
-      if (Number.isFinite(quote.prevClose) && quote.prevClose > 0) {
-        dailyPnl = (quote.price - quote.prevClose) * shares;
-      } else if (Number.isFinite(quote.changePct)) {
-        const prev = quote.price / (1 + quote.changePct / 100);
-        if (Number.isFinite(prev) && prev > 0) dailyPnl = (quote.price - prev) * shares;
+      const hasQuote = Boolean(quote && Number.isFinite(quote.price) && quote.price > 0);
+      const marketValue = shares > 0 && hasQuote ? shares * quote.price : null;
+      const unrealized = marketValue != null ? marketValue - costBasis : null;
+      const totalPnl = (unrealized ?? 0) + realized;
+      const returnPct = costBasis > 0 && marketValue != null ? (unrealized / costBasis) * 100 : null;
+
+      let dailyPnl = null;
+      if (marketValue != null && shares > 0) {
+        if (Number.isFinite(quote.prevClose) && quote.prevClose > 0) {
+          dailyPnl = (quote.price - quote.prevClose) * shares;
+        } else if (Number.isFinite(quote.changePct)) {
+          const prev = quote.price / (1 + quote.changePct / 100);
+          if (Number.isFinite(prev) && prev > 0) dailyPnl = (quote.price - prev) * shares;
+        }
       }
-    }
 
-    if (marketValue != null) {
-      totalMarketValueCny += toCny(marketValue, plan.currency);
-      totalCostBasisCny += toCny(costBasis, plan.currency);
-      if (plan.currency in byCurrency) {
-        byCurrency[plan.currency].cost += costBasis;
-        byCurrency[plan.currency].value += marketValue;
-        byCurrency[plan.currency].unrealized += unrealized;
+      if (marketValue != null) {
+        totalMarketValueCny += toCny(marketValue, plan.currency);
+        totalCostBasisCny += toCny(costBasis, plan.currency);
+        if (plan.currency in byCurrency) {
+          byCurrency[plan.currency].cost += costBasis;
+          byCurrency[plan.currency].value += marketValue;
+          byCurrency[plan.currency].unrealized += unrealized;
+        }
       }
-    }
-    if (realized !== 0) {
-      totalRealizedCny += toCny(realized, plan.currency);
-      if (plan.currency in byCurrency) byCurrency[plan.currency].realized += realized;
-    }
-    if (dailyPnl != null) {
-      totalDailyPnlCny += toCny(dailyPnl, plan.currency);
-      hasDailyPnl = true;
-    }
+      if (realized !== 0) {
+        totalRealizedCny += toCny(realized, plan.currency);
+        if (plan.currency in byCurrency) byCurrency[plan.currency].realized += realized;
+      }
+      if (dailyPnl != null) {
+        totalDailyPnlCny += toCny(dailyPnl, plan.currency);
+        hasDailyPnl = true;
+      }
 
-    holdings.push({
-      planId: plan.id,
-      symbol: plan.symbol,
-      currency: plan.currency,
-      shares,
-      avgCost: stat.avgCost,
-      costBasis,
-      marketValue,
-      marketValueCny: marketValue != null ? toCny(marketValue, plan.currency) : 0,
-      unrealized,
-      realized,
-      totalPnl,
-      returnPct,
-      dailyPnl,
-      quoteDate: quote?.date || '',
-    });
+      holdings.push({
+        planId: plan.id,
+        symbol,
+        currency: plan.currency,
+        shares,
+        avgCost,
+        costBasis,
+        marketValue,
+        marketValueCny: marketValue != null ? toCny(marketValue, plan.currency) : 0,
+        unrealized,
+        realized,
+        totalPnl,
+        returnPct,
+        dailyPnl,
+        quoteDate: quote?.date || '',
+      });
+    }
   }
 
   holdings.sort((a, b) => b.marketValueCny - a.marketValueCny);
@@ -158,27 +174,29 @@ export function computePortfolioDashboard({
     .sort((a, b) => a.executedAt - b.executedAt);
 
   const cashflows = [];
-  const sharesByPlan = new Map();
-  const lastPriceByPlan = new Map();
-  const currencyByPlan = new Map(plans.map(p => [p.id, p.currency]));
+  const sharesByKey = new Map();
+  const lastPriceByKey = new Map();
+  const currencyByKey = new Map();
   let netInvestedCny = 0;
   const investedPoints = [];
   const valuePoints = [];
 
   for (const exec of chronological) {
+    const assetKey = `${exec.planId}:${exec.symbol}`;
+    currencyByKey.set(assetKey, exec.currency || 'CNY');
     const amtCny = toCny(Number(exec.amount) || 0, exec.currency);
     const isSell = exec.side === 'sell';
     cashflows.push({ time: exec.executedAt, amount: isSell ? amtCny : -amtCny });
     netInvestedCny += isSell ? -amtCny : amtCny;
-    const prevShares = sharesByPlan.get(exec.planId) || 0;
+    const prevShares = sharesByKey.get(assetKey) || 0;
     const nextShares = isSell ? Math.max(0, prevShares - Number(exec.shares)) : prevShares + Number(exec.shares);
-    sharesByPlan.set(exec.planId, nextShares);
-    if (Number(exec.unitPrice) > 0) lastPriceByPlan.set(exec.planId, Number(exec.unitPrice));
+    sharesByKey.set(assetKey, nextShares);
+    if (Number(exec.unitPrice) > 0) lastPriceByKey.set(assetKey, Number(exec.unitPrice));
 
     let estValCny = 0;
-    for (const [pid, sh] of sharesByPlan.entries()) {
-      const px = lastPriceByPlan.get(pid);
-      if (sh > 0 && px > 0) estValCny += toCny(sh * px, currencyByPlan.get(pid) || 'CNY');
+    for (const [k, sh] of sharesByKey.entries()) {
+      const px = lastPriceByKey.get(k);
+      if (sh > 0 && px > 0) estValCny += toCny(sh * px, currencyByKey.get(k) || 'CNY');
     }
     investedPoints.push({ time: exec.executedAt, value: Math.max(0, netInvestedCny) });
     valuePoints.push({ time: exec.executedAt, value: estValCny });

@@ -29,7 +29,7 @@ npm run preview
 - `src/core/`：可独立测试的历史回测、组合、日期、频率对比、指数图表解析与均线计算、个股风险指标及主题切换模块。
 - `src/data/fallback.js`：纳指与标普回测备用快照。
 - `public/*-data.js`、`public/manifest.webmanifest`、`public/sw.js`：纳指、标普、QQQ 和汇率快照，以及 PWA 清单与离线缓存脚本（仅缓存静态资源与历史快照，不缓存 `/api/*`）。
-- `server/` 与 `migrations/`：定投计划鉴权与接口、国内基金净值自动补录、行情涨跌与回撤加仓提醒、Bark / Webhook 通知、定时 Worker 及 Top100 行情代理；D1 迁移位于 `migrations/`（`0001`–`0008`）和 `migrations/top100/`。
+- `server/` 与 `migrations/`：定投计划鉴权与接口、国内基金净值自动补录、行情涨跌与回撤加仓提醒、Bark / Webhook 通知、定时 Worker 及 Top100 行情代理；D1 迁移位于 `migrations/`（`0001`–`0009`）和 `migrations/top100/`。
 
 ## 定投频率对比（`/qqq-frequency`）
 
@@ -86,7 +86,7 @@ npx wrangler whoami
 3. 初始化并迁移两个独立的 D1 数据库（严禁混用同一个库）
    - 定投库 `ndx-calc-plans`：查询已有 D1，不存在则 `npx wrangler d1 create ndx-calc-plans` 创建；基于 `wrangler.plans.example.jsonc` 生成本地 `wrangler.plans.local.jsonc`（填入实际 database_id），执行远程迁移：
      `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`
-     确保 `migrations/0001_plans.sql` 至 `0008_plan_notify_quote.sql` 全部应用。
+     确保 `migrations/0001_plans.sql` 至 `0009_plan_portfolio.sql` 全部应用。
    - Top100 缓存库 `ndx-calc-top100-cache`（如启用）：查询或创建独立 D1 数据库，基于 `wrangler.top100.example.jsonc` 生成本地 `wrangler.top100.local.jsonc`，执行：
      `npx wrangler d1 execute ndx-calc-top100-cache --remote --file migrations/top100/0001_cache.sql --config wrangler.top100.local.jsonc`
 
@@ -131,14 +131,14 @@ npx wrangler whoami
 使用 GitHub OAuth 登录即可跳过 Cloudflare Zero Trust 的开通流程。
 
 1. 在 GitHub 的 [OAuth Apps](https://github.com/settings/developers) 页面新建 OAuth App。以 `https://q.131133.xyz` 为例，Homepage URL 填该地址，Authorization callback URL 填 `https://q.131133.xyz/api/plans/callback`。也可以使用项目的 `pages.dev` 域名，确保这两个地址和 `PLANS_ORIGIN` 使用同一个正式域名。GitHub OAuth App 无需开启 Device Flow，也不用申请个人访问令牌。
-2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`，Location 可选 **Automatic**。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID。该本地文件已被 Git 忽略。在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`，确认 `0001_plans.sql` 至 `0008_plan_notify_quote.sql` 都已应用（依次对应计划表、登录会话、打卡记录、单价/份额、Top100 云端自选表、国内基金待补录净值日、卖出方向与回撤加仓配置、推送附带涨跌开关）。已有数据库升级时也需执行该命令应用新增迁移。
+2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`，Location 可选 **Automatic**。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID。该本地文件已被 Git 忽略。在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`，确认 `0001_plans.sql` 至 `0009_plan_portfolio.sql` 都已应用（依次对应计划表、登录会话、打卡记录、单价/份额、Top100 云端自选表、国内基金待补录净值日、卖出方向与回撤加仓配置、推送附带涨跌开关、单条组合计划配置）。已有数据库升级时也需执行该命令应用新增迁移。
 3. 在 Pages 项目 **Settings → Production → Bindings** 添加 D1 database，绑定名为 `PLANS_DB`，数据库选 `ndx-calc-plans`。在同一个 **Production** 环境的 **Variables and Secrets** 添加 `PLANS_ORIGIN`（例如 `https://q.131133.xyz`，不带 `/plans`）、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`（如 `wick233` 的 `137083610`，只填数字），以及类型为 **Secret** 的 `GITHUB_CLIENT_SECRET`。保存后在 **Deployments** 对最新的 **Production / main** 部署选择 **Retry deployment**，等新部署成功。建议将 Functions 配置为 fail closed。
 4. 用未登录窗口打开正式域名的 `/api/plans`，预期返回 HTTP `401` 和「请先登录」。再访问 `/plans`，点击「用 GitHub 登录」，确认指定账号可以访问计划，其他账号和预览域名无法读取数据。退出会撤销当前会话，未主动退出的会话七天后失效。
 
 登录后可使用以下功能：
 
-- **计划管理与总览**：新建、查看、编辑、暂停、恢复和删除计划；支持「每月 / 每周 / 每个交易日」三种频率（新建和编辑时切换频率均按 `12 / 52 / 252` 等比换算金额）；可选开启「推送附带最新交易日涨跌（含日期）」与「回撤加仓提示」（距近 1 年高点回撤达设定阈值时按倍数提示加仓）；顶部汇总启用计划数、按币种折算的等效月定投预算与累计实投。
-- **实盘打卡账本**：记录每次实际买入或卖出金额、可选成交单价/净值（美股/ETF 可一键拉取最新收盘价，国内 6 位基金代码可通过鉴权代理拉取东方财富最新单位净值）与备注；按 SQL 全量聚合计算持仓均价、累计份额、已实现盈亏、估算市值与浮动盈亏，并支持按计划筛选、分页加载、手动补录/修改净值以及 CSV 批量导入与导出。
+- **计划管理与总览**：新建、查看、编辑、暂停、恢复和删除计划；支持「单只标的」与「组合计划（多只标的按比例 + 现金留存）」两种模式（组合在列表、定时推送和调额/停用时作为单一整体管理，从计算器「组合」模式带入时自动保留 60/30/10 等权重配置）；支持「每月 / 每周 / 每个交易日」三种频率（新建和编辑时切换频率均按 `12 / 52 / 252` 等比换算金额）；可选开启「推送附带最新交易日涨跌（含日期）」与「回撤加仓提示」（距近 1 年高点回撤达设定阈值时按倍数提示加仓）；顶部汇总启用计划数、按币种折算的等效月定投预算与累计实投。
+- **实盘打卡账本**：记录每次实际买入或卖出金额、可选成交单价/净值（美股/ETF 可一键拉取最新收盘价，国内 6 位基金代码可通过鉴权代理拉取东方财富最新单位净值）与备注；组合计划支持「按组合比例一键买入全部股票」或「单只标的买卖」打卡；按 SQL 全量聚合计算各标的持仓均价、累计份额、已实现盈亏、估算市值与浮动盈亏，并支持按计划筛选、分页加载、手动补录/修改净值以及 CSV 批量导入与导出。
 - **国内场外基金 15:00 截点与自动补录净值**：6 位国内基金打卡时可选择「15:00 前买入（按当日净值）」或「15:00 后买入（顺延次交易日净值）」；当天净值尚未公布时直接留空单价提交，系统会记录预计确认净值日，在东方财富公布对应（或节假日顺延后的首个）交易日确认净值后，通过打开页面自动检查、定时 Worker 每 30 分钟后台巡检或手动点击「检查待补录净值」自动补全单价与份额。
 
 ### 部署排错

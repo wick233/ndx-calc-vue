@@ -9,6 +9,18 @@ test('validates plan inputs and defaults to enabled', async () => {
   for (const change of [{ amount: '100' }, { amount: 100.001 }, { day: 32 }, { time: '24:00' }, { active: 'false' }, { notifyQuote: 'no' }, { frequency: 'weekly', day: 8 }]) {
     assert.throws(() => normalizePlan({ ...monthly, ...change }));
   }
+  const portfolio = normalizePlan({
+    ...monthly,
+    symbol: 'IGNORED',
+    portfolio: { legs: [{ symbol: '021000', weightPct: 60, label: '纳指 100' }, { symbol: '513650', weightPct: 30 }], cashPct: 10 },
+  });
+  assert.equal(portfolio.symbol, 'PORTFOLIO');
+  assert.deepEqual(portfolio.portfolio, {
+    legs: [{ symbol: '021000', weightPct: 60, label: '纳指 100' }, { symbol: '513650', weightPct: 30 }],
+    cashPct: 10,
+  });
+  assert.throws(() => normalizePlan({ ...monthly, portfolio: { legs: [{ symbol: '021000', weightPct: 60 }, { symbol: '021000', weightPct: 30 }] } }));
+  assert.throws(() => normalizePlan({ ...monthly, portfolio: { legs: [{ symbol: '021000', weightPct: 60 }, { symbol: '513650', weightPct: 50 }] } }));
 });
 
 test('clamps month end and preserves shifted occurrences across month boundaries', async () => {

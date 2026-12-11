@@ -63,4 +63,36 @@ test('computePortfolioDashboard aggregates multi-currency holdings, daily P&L, X
   assert.ok(Math.abs(dash.holdings[0].weightPct + dash.holdings[1].weightPct - 100) < 1e-6);
   assert.ok(dash.xirrPct != null && dash.xirrPct > 10 && dash.xirrPct < 20);
   assert.equal(dash.equitySeries.length, 2);
+
+  // Portfolio plan with per-symbol breakdown
+  const pfPlans = [{
+    id: 'pf1',
+    symbol: 'PORTFOLIO',
+    currency: 'CNY',
+    portfolio: { legs: [{ symbol: '021000', weightPct: 60 }, { symbol: '513650', weightPct: 30 }], cashPct: 10 },
+  }];
+  const pfExecs = [
+    { id: 'pe1', planId: 'pf1', symbol: '021000', currency: 'CNY', side: 'buy', amount: 600, unitPrice: 2, shares: 300, executedAt: tBuy },
+    { id: 'pe2', planId: 'pf1', symbol: '513650', currency: 'CNY', side: 'buy', amount: 300, unitPrice: 1.5, shares: 200, executedAt: tBuy },
+  ];
+  const pfSummary = new Map([['pf1', {
+    count: 2,
+    total: 900,
+    pricedAmount: 900,
+    totalShares: 500,
+    bySymbol: {
+      '021000': { symbol: '021000', totalShares: 300, pricedAmount: 600, avgCost: 2, realizedPnl: 0 },
+      513650: { symbol: '513650', totalShares: 200, pricedAmount: 300, avgCost: 1.5, realizedPnl: 0 },
+    },
+  }]]);
+  const pfDash = computePortfolioDashboard({
+    plans: pfPlans,
+    executions: pfExecs,
+    summaryMap: pfSummary,
+    quotesBySymbol: { '021000': { price: 2.2, changePct: 10 }, 513650: { price: 1.65, prevClose: 1.5 } },
+    nowMs: tNow,
+  });
+  assert.equal(pfDash.holdings.length, 2);
+  assert.ok(Math.abs(pfDash.totalMarketValueCny - (660 + 330)) < 1e-6);
+  assert.ok(Math.abs(pfDash.totalPnlCny - 90) < 1e-6);
 });

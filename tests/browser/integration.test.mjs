@@ -18,6 +18,7 @@ function createRealD1() {
     'migrations/0006_execution_nav_date.sql',
     'migrations/0007_execution_side_and_dip.sql',
     'migrations/0008_plan_notify_quote.sql',
+    'migrations/0009_plan_portfolio.sql',
   ]) {
     sqlite.exec(fs.readFileSync(file, 'utf8'));
   }

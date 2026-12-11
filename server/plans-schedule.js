@@ -1,13 +1,58 @@
 const DAY = 86_400_000;
 const BEIJING_OFFSET = 8 * 3_600_000;
+const SYMBOL_RE = /^[A-Z0-9.-]{1,15}$/;
 const weekday = day => new Date(day).getUTCDay();
 const date = (year, month, day) => Date.UTC(year, month - 1, day);
 
+export function normalizePortfolio(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('组合配置格式无效');
+  }
+  if (!Array.isArray(input.legs) || input.legs.length < 1 || input.legs.length > 6) {
+    throw new Error('组合需包含 1 至 6 只标的');
+  }
+  const legs = [];
+  const seen = new Set();
+  let sumWeight = 0;
+  for (const raw of input.legs) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('组合标的配置无效');
+    const sym = typeof raw.symbol === 'string' ? raw.symbol.trim().toUpperCase() : '';
+    if (!SYMBOL_RE.test(sym) || sym === 'PORTFOLIO') throw new Error(`组合标的代码无效：${sym || '空'}`);
+    if (seen.has(sym)) throw new Error(`组合内标的代码不能重复：${sym}`);
+    seen.add(sym);
+    const weightPct = Number(raw.weightPct);
+    if (!Number.isFinite(weightPct) || weightPct <= 0 || weightPct > 100 || Math.round(weightPct * 10) !== Math.round(weightPct * 1000) / 100) {
+      throw new Error(`${sym} 权重需在 0.1% 至 100% 之间，最多一位小数`);
+    }
+    const roundedWeight = Math.round(weightPct * 10) / 10;
+    sumWeight = Math.round((sumWeight + roundedWeight) * 10) / 10;
+    const leg = { symbol: sym, weightPct: roundedWeight };
+    if (typeof raw.label === 'string' && raw.label.trim()) {
+      leg.label = raw.label.trim().slice(0, 24);
+    }
+    legs.push(leg);
+  }
+  if (sumWeight <= 0 || sumWeight > 100) {
+    throw new Error('组合股票权重之和需大于 0% 且不超过 100%');
+  }
+  const cashPct = Math.max(0, Math.round((100 - sumWeight) * 10) / 10);
+  if (input.cashPct !== undefined && input.cashPct !== null) {
+    const rawCash = Number(input.cashPct);
+    if (!Number.isFinite(rawCash) || Math.abs(rawCash - cashPct) > 0.11) {
+      throw new Error('组合现金比例与股票权重之和不匹配');
+    }
+  }
+  return { legs, cashPct };
+}
+
 export function normalizePlan(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('计划格式无效');
-  const symbol = typeof input.symbol === 'string' ? input.symbol.trim().toUpperCase() : '';
+  const hasPortfolio = input.portfolio !== undefined && input.portfolio !== null;
+  const portfolio = hasPortfolio ? normalizePortfolio(input.portfolio) : null;
+  const rawSymbol = typeof input.symbol === 'string' ? input.symbol.trim().toUpperCase() : '';
+  const symbol = portfolio ? 'PORTFOLIO' : rawSymbol;
   const { amount, currency, frequency, day, time, active = true, dipThreshold, dipMultiplier, notifyQuote } = input;
-  if (!/^[A-Z0-9.-]{1,15}$/.test(symbol)) throw new Error('请输入有效的美股代码');
+  if (!SYMBOL_RE.test(symbol)) throw new Error('请输入有效的美股代码');
   if (!Number.isFinite(amount) || amount < 0.01 || amount > 1e8 || Number(amount.toFixed(2)) !== amount) throw new Error('金额无效，最多两位小数');
   if (currency !== 'USD' && currency !== 'CNY') throw new Error('币种无效');
   if (frequency !== 'daily' && frequency !== 'weekly' && frequency !== 'monthly') throw new Error('频率无效');
@@ -18,6 +63,7 @@ export function normalizePlan(input) {
   if (typeof active !== 'boolean') throw new Error('计划状态无效');
   if (notifyQuote !== undefined && typeof notifyQuote !== 'boolean') throw new Error('行情推送设置无效');
   const plan = { symbol, amount, currency, frequency, day: normalizedDay, time, active };
+  if (portfolio) plan.portfolio = portfolio;
   if (notifyQuote === false) plan.notifyQuote = false;
   if (dipThreshold !== undefined && dipThreshold !== null && dipThreshold !== '') {
     const t = Number(dipThreshold);

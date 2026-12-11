@@ -496,29 +496,36 @@ test('converts draft amount proportionally when switching frequency in plans', (
   assert.equal(await page.locator('#plan-weekday, #plan-monthday').count(), 0);
 }));
 
-test('splits mix calculator weights into NDX/SPX plan legs and creates all stock plans', () => withPage(async ({ page, origin, requests, mockApi }) => {
-  let nextId = 1;
+test('creates a single portfolio plan when transferred from mix calculator with 60/30/10 weights', () => withPage(async ({ page, origin, requests, mockApi }) => {
   mockApi(route => {
     const req = route.request();
     if (req.method() === 'GET') return route.fulfill({ json: { plans: [], barkConfigured: false } });
-    return route.fulfill({ status: 201, json: { plan: { id: `mix-${nextId++}`, ...req.postDataJSON(), active: true, nextAt: null } } });
+    return route.fulfill({ status: 201, json: { plan: { id: 'mix-1', ...req.postDataJSON(), active: true, nextAt: null } } });
   });
   await page.goto(origin);
   await page.locator('#idxseg button[data-idx="mix"]').click();
   await page.locator('#b_to_plan').click();
   await page.waitForURL(`${origin}/plans`);
-  const mixBox = page.getByRole('region', { name: '组合定投拆解' });
-  await mixBox.waitFor();
-  await mixBox.getByText(/纳指 100（021000）· 60% → CNY 2,500\.2/).waitFor();
-  await mixBox.getByText(/标普 500（513650）· 30% → CNY 1,250\.1/).waitFor();
-  await mixBox.getByText(/现金留存 · 10% → CNY 416\.7/).waitFor();
-  await mixBox.getByRole('button', { name: /一键创建全部股票计划/ }).click();
-  await page.getByRole('status').filter({ hasText: '已按组合权重创建 2 条定投计划。' }).waitFor();
-  const created = requests.filter(r => r.method === 'POST').map(r => ({ symbol: r.body.symbol, amount: r.body.amount }));
-  assert.deepEqual(created, [
-    { symbol: '021000', amount: 2500.2 },
-    { symbol: '513650', amount: 1250.1 },
-  ]);
+  await page.getByLabel('组合每次总投入').waitFor();
+  assert.equal(await page.getByLabel('组合每次总投入').inputValue(), '4167');
+  const mixConfig = page.getByRole('region', { name: '组合标的与权重配置' });
+  await mixConfig.getByText(/→ CNY 2,500\.2/).waitFor();
+  await mixConfig.getByText(/→ CNY 1,250\.1/).waitFor();
+  await mixConfig.getByText(/现金留存 10%（CNY 416\.7/).waitFor();
+  await page.getByRole('button', { name: '创建计划' }).click();
+  await page.getByRole('status').filter({ hasText: '计划已创建。' }).waitFor();
+  const created = requests.filter(r => r.method === 'POST').map(r => r.body);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].symbol, 'PORTFOLIO');
+  assert.equal(created[0].amount, 4167);
+  assert.deepEqual(created[0].portfolio, {
+    legs: [
+      { symbol: '021000', weightPct: 60, label: '纳指 100' },
+      { symbol: '513650', weightPct: 30, label: '标普 500' },
+    ],
+    cashPct: 10,
+  });
+  await page.getByRole('article', { name: /组合定投（纳指 100 60% · 标普 500 30% · 现金 10%）/ }).waitFor();
 }));
 
 test('records priced check-ins with latest close, computes ledger P&L, and supports daily plans', () => withPage(async ({ page, origin, requests, mockApi }) => {

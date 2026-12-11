@@ -89,10 +89,19 @@ const newPlan = () => ({
 const form = ref(newPlan());
 const previousFrequency = ref('monthly');
 const monthlyBudgetInput = ref('');
+const initialPrincipalInput = ref('');
+const pendingInitialCheckin = ref(null);
+const initialCheckinTiming = ref(defaultTradeTiming());
+const initialCheckinPrice = ref('');
 const calcDefaults = loadCalculatorDefaults();
 const previewRate = ref(String(calcDefaults.rate));
 const previewYears = ref(10);
 const includeCurrentHolding = ref(true);
+
+const parsedInitialPrincipal = computed(() => {
+  const n = Number(String(initialPrincipalInput.value ?? '').trim());
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
+});
 
 const isPortfolioForm = computed(() => form.value.mode === 'portfolio');
 const portfolioWeightSum = computed(() => {
@@ -371,7 +380,7 @@ const fundLimitWarning = computed(() => {
 const formProjection = computed(() => {
   const perBuy = Number(String(form.value.amount ?? '').trim());
   const monthly = Number.isFinite(perBuy) && perBuy > 0 ? toMonthlyEquivalent(perBuy, form.value.frequency) : 0;
-  const lump = editing.value && includeCurrentHolding.value ? editingHoldingValue.value : 0;
+  const lump = editing.value ? (includeCurrentHolding.value ? editingHoldingValue.value : 0) : parsedInitialPrincipal.value;
   if (!(monthly > 0) && !(lump > 0)) return null;
   const rate = Number(previewRate.value);
   const annualRatePct = Number.isFinite(rate) && rate >= -10 && rate <= 30 ? rate : 12;
@@ -383,7 +392,7 @@ const formProjection = computed(() => {
 
 function sendFormToCalculator() {
   const perBuy = Number(String(form.value.amount ?? '').trim());
-  const lump = editing.value && includeCurrentHolding.value ? editingHoldingValue.value : 0;
+  const lump = editing.value ? (includeCurrentHolding.value ? editingHoldingValue.value : 0) : parsedInitialPrincipal.value;
   const rate = Number(previewRate.value);
   storeCalcDraft({
     lump: Math.round(lump),
@@ -462,6 +471,7 @@ function resetForm() {
   form.value = newPlan();
   previousFrequency.value = form.value.frequency;
   monthlyBudgetInput.value = '';
+  initialPrincipalInput.value = '';
   editing.value = null;
 }
 
@@ -613,6 +623,9 @@ async function loadPlans(feedback = '') {
         })),
       };
       previousFrequency.value = nextFrequency;
+      initialPrincipalInput.value = Number.isFinite(draft.lump) && draft.lump > 0 ? String(draft.lump) : '';
+      if (Number.isFinite(draft.rate) && draft.rate >= -10 && draft.rate <= 30) previewRate.value = String(draft.rate);
+      if (Number.isInteger(draft.yrs) && draft.yrs >= 1 && draft.yrs <= 40) previewYears.value = draft.yrs;
       syncMonthlyBudgetFromAmount();
       if (window.location.search) window.history.replaceState(null, '', '/plans');
     } else if (draftSymbol && (!urlSelection || draftSymbol.symbol === urlSelection.symbol)) {
@@ -626,6 +639,9 @@ async function loadPlans(feedback = '') {
         day: 1,
       };
       previousFrequency.value = nextFrequency;
+      initialPrincipalInput.value = Number.isFinite(draft.lump) && draft.lump > 0 ? String(draft.lump) : '';
+      if (Number.isFinite(draft.rate) && draft.rate >= -10 && draft.rate <= 30) previewRate.value = String(draft.rate);
+      if (Number.isInteger(draft.yrs) && draft.yrs >= 1 && draft.yrs <= 40) previewYears.value = draft.yrs;
       syncMonthlyBudgetFromAmount();
       if (window.location.search) window.history.replaceState(null, '', '/plans');
       await nextTick();
@@ -633,6 +649,7 @@ async function loadPlans(feedback = '') {
     } else if (urlSelection) {
       form.value = { ...newPlan(), symbol: urlSelection.symbol, currency: urlSelection.currency };
       previousFrequency.value = form.value.frequency;
+      initialPrincipalInput.value = '';
       syncMonthlyBudgetFromAmount();
       window.history.replaceState(null, '', '/plans');
       await nextTick();
@@ -824,10 +841,32 @@ function chooseFund(event) {
   if (fund) form.value.currency = 'CNY';
 }
 
+async function postPlanCheckinEntries(planId, body) {
+  const data = await request(`${endpoint}/${encodeURIComponent(planId)}/checkins`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const added = Array.isArray(data?.executions) ? data.executions : (data?.execution ? [data.execution] : []);
+  if (!added.length) throw new Error();
+  executions.value = [...added, ...executions.value].sort((a, b) => (b.executedAt || 0) - (a.executedAt || 0));
+  if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
+  if (added.some(item => item.shares > 0)) refreshQuotesForPricedHoldings();
+  return added;
+}
+
 function submitPlan() {
   if (pending.value) return;
   feedbackArea.value = 'form';
   status.value = '';
+  const rawLump = String(initialPrincipalInput.value ?? '').trim();
+  if (rawLump !== '') {
+    const parsedLump = Number(rawLump);
+    if (!Number.isFinite(parsedLump) || parsedLump < 0 || parsedLump > 10_000_000) {
+      error.value = '初始本金需在 0 至 10,000,000 之间。';
+      return;
+    }
+  }
   const rawAmount = form.value.amount.trim();
   const payload = {
     ...planFields(form.value),
@@ -837,11 +876,85 @@ function submitPlan() {
   error.value = validationError(payload, rawAmount);
   if (error.value) return;
   const existing = editing.value;
+  const initialAmt = !existing ? parsedInitialPrincipal.value : 0;
   return mutate('form', async () => {
-    await savePlan(payload, existing);
+    const saved = await savePlan(payload, existing);
     resetForm();
+    if (!existing && initialAmt > 0) {
+      pendingInitialCheckin.value = {
+        planId: saved.id,
+        symbol: saved.symbol,
+        currency: saved.currency,
+        amount: initialAmt,
+        portfolio: saved.portfolio || null,
+        label: planDisplayTitle(saved),
+      };
+      initialCheckinTiming.value = defaultTradeTiming();
+      initialCheckinPrice.value = '';
+    } else if (existing && pendingInitialCheckin.value?.planId === existing.id) {
+      pendingInitialCheckin.value = null;
+    }
     return existing ? '计划已更新。' : '计划已创建。';
   }, '无法保存计划，请稍后重试。');
+}
+
+function dismissInitialPrincipalCheckin() {
+  pendingInitialCheckin.value = null;
+  initialCheckinPrice.value = '';
+}
+
+function recordInitialPrincipalCheckin() {
+  const item = pendingInitialCheckin.value;
+  if (!item || pending.value) return;
+  const today = todayBeijingYmd();
+  if (item.portfolio?.legs?.length) {
+    const entries = item.portfolio.legs
+      .map(leg => {
+        const legAmt = legAllocatedAmount(item.amount, leg.weightPct);
+        if (!(legAmt > 0)) return null;
+        const entry = { symbol: leg.symbol, amount: legAmt, note: '初始本金建仓' };
+        if (isCnFund(leg.symbol)) {
+          entry.tradeTiming = initialCheckinTiming.value;
+          entry.navDate = computeExpectedNavDate(initialCheckinTiming.value, today);
+        }
+        return entry;
+      })
+      .filter(Boolean);
+    if (!entries.length) {
+      feedbackArea.value = 'form';
+      error.value = '组合拆解后各标的金额无效，请手动在计划卡片打卡。';
+      return;
+    }
+    return mutate('form', async () => {
+      const added = await postPlanCheckinEntries(item.planId, { items: entries });
+      dismissInitialPrincipalCheckin();
+      return `已将初始本金按组合比例记入 ${added.length} 笔首笔建仓（${added.map(e => `${e.symbol} ${amountFormat.format(e.amount)}`).join('、')} ${item.currency}）。`;
+    }, '无法记入首笔建仓，请稍后在计划卡片打卡。');
+  }
+  const rawPrice = String(initialCheckinPrice.value ?? '').trim();
+  let unitPrice;
+  if (rawPrice !== '') {
+    const parsedPrice = Number(rawPrice);
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0 || parsedPrice > 1_000_000) {
+      feedbackArea.value = 'form';
+      error.value = '请输入大于 0 的有效建仓单价/净值。';
+      return;
+    }
+    unitPrice = parsedPrice;
+  }
+  return mutate('form', async () => {
+    const body = { amount: item.amount, note: '初始本金建仓' };
+    if (unitPrice !== undefined) {
+      body.unitPrice = unitPrice;
+      if (isCnFund(item.symbol)) body.navDate = computeExpectedNavDate(initialCheckinTiming.value, today);
+    } else if (isCnFund(item.symbol)) {
+      body.tradeTiming = initialCheckinTiming.value;
+      body.navDate = computeExpectedNavDate(initialCheckinTiming.value, today);
+    }
+    const [added] = await postPlanCheckinEntries(item.planId, body);
+    dismissInitialPrincipalCheckin();
+    return `已记入 ${added.symbol} 首笔实盘建仓 ${amountFormat.format(added.amount)} ${item.currency}。`;
+  }, '无法记入首笔建仓，请稍后在计划卡片打卡。');
 }
 
 function togglePlan(plan) {
@@ -1598,6 +1711,7 @@ onMounted(() => {
                 </p>
               </div>
               <label>{{ isPortfolioForm ? '组合每次总投入' : '每次金额' }} <input v-model="form.amount" type="text" required inputmode="decimal" placeholder="100.00" @input="onAmountInput"></label>
+              <label v-if="!editing">初始本金（试算/建仓参考） <input v-model="initialPrincipalInput" type="number" step="0.01" min="0" max="10000000" inputmode="decimal" placeholder="可选，如 100000"></label>
               <label v-if="form.frequency !== 'monthly'">等效月定投预算 <input :value="monthlyBudgetInput" type="text" inputmode="decimal" placeholder="如 4000" @input="onMonthlyBudgetInput"></label>
               <div class="plans-field">
                 <label for="plan-currency">币种</label>
@@ -1645,6 +1759,12 @@ onMounted(() => {
               </div>
               <p class="sub" style="margin:4px 0">
                 等效月投 {{ amountFormat.format(formProjection.monthly) }} {{ form.currency }} · 基金参考年费率 {{ formProjection.feePct }}% · 净年化 {{ formProjection.main.netRatePct.toFixed(2) }}%
+                <template v-if="!editing && parsedInitialPrincipal > 0">
+                  · 含初始本金 {{ amountFormat.format(parsedInitialPrincipal) }} {{ form.currency }}
+                  <template v-if="isPortfolioForm">
+                    （{{ form.portfolioLegs.filter(l => l.symbol.trim() && Number(l.weightPct) > 0).map(l => `${l.label || l.symbol.trim().toUpperCase()} ${amountFormat.format(legAllocatedAmount(parsedInitialPrincipal, l.weightPct))}`).join(' · ') }}<template v-if="portfolioCashPct > 0"> · 现金 {{ amountFormat.format(legAllocatedAmount(parsedInitialPrincipal, portfolioCashPct)) }}</template>）
+                  </template>
+                </template>
                 <label v-if="editing && editingHoldingValue > 0" class="plans-check-inline" style="margin-left:8px">
                   <input v-model="includeCurrentHolding" type="checkbox">
                   <span>计入当前持仓（{{ amountFormat.format(editingHoldingValue) }} {{ form.currency }}）</span>
@@ -1704,6 +1824,29 @@ onMounted(() => {
             </div>
           </fieldset>
         </form>
+        <div v-if="pendingInitialCheckin" class="plans-mix-box" role="region" aria-label="首笔建仓打卡提示">
+          <div class="plans-checkins-head">
+            <strong>是否将初始本金 {{ amountFormat.format(pendingInitialCheckin.amount) }} {{ pendingInitialCheckin.currency }} 记入首笔实盘建仓？</strong>
+            <button type="button" class="btn plans-mini-btn" :disabled="pending" @click="dismissInitialPrincipalCheckin">仅作试算，跳过</button>
+          </div>
+          <p class="sub" style="margin:0">
+            对应计划：{{ pendingInitialCheckin.label }}。
+            <template v-if="pendingInitialCheckin.portfolio?.legs?.length">
+              将按权重拆分为 {{ pendingInitialCheckin.portfolio.legs.map(l => `${l.symbol} ${amountFormat.format(legAllocatedAmount(pendingInitialCheckin.amount, l.weightPct))}`).join(' + ') }} {{ pendingInitialCheckin.currency }}
+              <template v-if="pendingInitialCheckin.portfolio.cashPct > 0">（现金留存 {{ amountFormat.format(legAllocatedAmount(pendingInitialCheckin.amount, pendingInitialCheckin.portfolio.cashPct)) }} {{ pendingInitialCheckin.currency }} 不记入买入）</template>。
+            </template>
+          </p>
+          <div v-if="pendingInitialCheckin.portfolio ? pendingInitialCheckin.portfolio.legs.some(l => isCnFund(l.symbol)) : isCnFund(pendingInitialCheckin.symbol)" class="plans-row">
+            <button type="button" class="btn" :aria-pressed="initialCheckinTiming === 'before15'" @click="initialCheckinTiming = 'before15'">15:00 前买入（当日净值）</button>
+            <button type="button" class="btn" :aria-pressed="initialCheckinTiming === 'after15'" @click="initialCheckinTiming = 'after15'">15:00 后买入（次交易日净值）</button>
+          </div>
+          <div v-if="!pendingInitialCheckin.portfolio" class="plans-row">
+            <input v-model="initialCheckinPrice" type="number" step="any" min="0.0001" max="1000000" aria-label="首笔建仓单价" placeholder="成交单价/净值（可选，留空自动补录）" class="plans-mini-input" style="width:240px">
+          </div>
+          <div class="plans-row">
+            <button type="button" class="btn" :disabled="pending" @click="recordInitialPrincipalCheckin">记入首笔实盘建仓</button>
+          </div>
+        </div>
         <template v-if="feedbackArea === 'form'">
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="status" role="status">{{ status }}</p>

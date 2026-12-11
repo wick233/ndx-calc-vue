@@ -499,7 +499,18 @@ test('converts draft amount proportionally when switching frequency in plans', (
 test('creates a single portfolio plan when transferred from mix calculator with 60/30/10 weights', () => withPage(async ({ page, origin, requests, mockApi }) => {
   mockApi(route => {
     const req = route.request();
+    const url = new URL(req.url());
     if (req.method() === 'GET') return route.fulfill({ json: { plans: [], barkConfigured: false } });
+    if (url.pathname.endsWith('/checkins')) {
+      const items = req.postDataJSON().items || [];
+      return route.fulfill({
+        status: 201,
+        json: {
+          execution: { id: 'e-1', planId: 'mix-1', symbol: items[0].symbol, amount: items[0].amount, currency: 'CNY', executedAt: Date.now() },
+          executions: items.map((item, i) => ({ id: `e-${i + 1}`, planId: 'mix-1', symbol: item.symbol, amount: item.amount, currency: 'CNY', executedAt: Date.now() })),
+        },
+      });
+    }
     return route.fulfill({ status: 201, json: { plan: { id: 'mix-1', ...req.postDataJSON(), active: true, nextAt: null } } });
   });
   await page.goto(origin);
@@ -508,13 +519,15 @@ test('creates a single portfolio plan when transferred from mix calculator with 
   await page.waitForURL(`${origin}/plans`);
   await page.getByLabel('组合每次总投入').waitFor();
   assert.equal(await page.getByLabel('组合每次总投入').inputValue(), '4167');
+  assert.equal(await page.getByLabel('初始本金（试算/建仓参考）').inputValue(), '100000');
   const mixConfig = page.getByRole('region', { name: '组合标的与权重配置' });
   await mixConfig.getByText(/→ CNY 2,500\.2/).waitFor();
   await mixConfig.getByText(/→ CNY 1,250\.1/).waitFor();
   await mixConfig.getByText(/现金留存 10%（CNY 416\.7/).waitFor();
+  await page.getByText(/含初始本金 100,000 CNY（纳指 100 60,000 · 标普 500 30,000 · 现金 10,000）/).waitFor();
   await page.getByRole('button', { name: '创建计划' }).click();
   await page.getByRole('status').filter({ hasText: '计划已创建。' }).waitFor();
-  const created = requests.filter(r => r.method === 'POST').map(r => r.body);
+  const created = requests.filter(r => r.method === 'POST' && r.path === '/api/plans').map(r => r.body);
   assert.equal(created.length, 1);
   assert.equal(created[0].symbol, 'PORTFOLIO');
   assert.equal(created[0].amount, 4167);
@@ -526,6 +539,14 @@ test('creates a single portfolio plan when transferred from mix calculator with 
     cashPct: 10,
   });
   await page.getByRole('article', { name: /组合定投（纳指 100 60% · 标普 500 30% · 现金 10%）/ }).waitFor();
+  const initPrompt = page.getByRole('region', { name: '首笔建仓打卡提示' });
+  await initPrompt.waitFor();
+  await initPrompt.getByRole('button', { name: '记入首笔实盘建仓' }).click();
+  const checkinReq = requests.find(r => r.path === '/api/plans/mix-1/checkins');
+  assert.deepEqual(
+    checkinReq.body.items.map(item => ({ symbol: item.symbol, amount: item.amount })),
+    [{ symbol: '021000', amount: 60000 }, { symbol: '513650', amount: 30000 }],
+  );
 }));
 
 test('records priced check-ins with latest close, computes ledger P&L, and supports daily plans', () => withPage(async ({ page, origin, requests, mockApi }) => {

@@ -1635,19 +1635,31 @@ export function mountCalculator() {
     toPlanLink.addEventListener("click", function () {
       var key = idxKey();
       var rawAmt = parseFloat(el.mon.n.value);
+      var rawLump = parseFloat(el.lump.n.value);
+      var rawRate = parseFloat(el.rate.n.value);
+      var rawYrs = parseInt(el.yrs.n.value, 10);
       var freq = SIMPLE.frequency.value === "daily" ? "daily" : SIMPLE.frequency.value === "weekly" ? "weekly" : "monthly";
       var amount = isFinite(rawAmt) && rawAmt > 0 ? Math.round(rawAmt * 100) / 100 : 1000;
+      var extras = {
+        lump: isFinite(rawLump) && rawLump > 0 ? Math.round(rawLump * 100) / 100 : 0,
+        rate: isFinite(rawRate) && rawRate >= -10 && rawRate <= 30 ? rawRate : undefined,
+        yrs: isFinite(rawYrs) && rawYrs >= 1 && rawYrs <= 40 ? rawYrs : undefined,
+      };
       if (key === "mix") {
-        storePlanDraft(buildMixPlanDraft(amount, freq, mixWeights()));
+        storePlanDraft(buildMixPlanDraft(amount, freq, mixWeights(), extras));
         return;
       }
       var symbol = key === "qqq" ? "QQQ" : key === "spx" ? "513650" : "021000";
-      storePlanDraft({
+      var draft = {
         symbol: symbol,
         amount: amount,
         currency: symbol === "QQQ" ? "USD" : "CNY",
         frequency: freq,
-      });
+      };
+      if (extras.lump > 0) draft.lump = extras.lump;
+      if (extras.rate !== undefined) draft.rate = extras.rate;
+      if (extras.yrs !== undefined) draft.yrs = extras.yrs;
+      storePlanDraft(draft);
     });
   }
   /* ---------------- A/B 方案锁定对比 ---------------- */

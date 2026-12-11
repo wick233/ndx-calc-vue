@@ -46,7 +46,7 @@ export function consumePlanDraft() {
   }
 }
 
-export function buildMixPlanDraft(totalAmount, frequency, weights) {
+export function buildMixPlanDraft(totalAmount, frequency, weights, extras = {}) {
   const amount = Number.isFinite(totalAmount) && totalAmount > 0 ? Math.round(totalAmount * 100) / 100 : 1000;
   const freq = frequency === 'daily' ? 'daily' : frequency === 'weekly' ? 'weekly' : 'monthly';
   const [wNdx = 0.6, wSpx = 0.3, wCash = 0.1] = Array.isArray(weights) ? weights : [0.6, 0.3, 0.1];
@@ -66,6 +66,10 @@ export function buildMixPlanDraft(totalAmount, frequency, weights) {
     }
   }
   const cashPct = Math.max(0, Math.round(wCash * 1000) / 10);
+  const extraFields = {};
+  if (Number.isFinite(extras?.lump) && extras.lump > 0) extraFields.lump = Math.round(extras.lump * 100) / 100;
+  if (Number.isFinite(extras?.rate) && extras.rate >= -10 && extras.rate <= 30) extraFields.rate = extras.rate;
+  if (Number.isInteger(extras?.yrs) && extras.yrs >= 1 && extras.yrs <= 40) extraFields.yrs = extras.yrs;
   if (!legs.length) {
     return {
       mode: 'single',
@@ -73,6 +77,7 @@ export function buildMixPlanDraft(totalAmount, frequency, weights) {
       amount,
       currency: 'CNY',
       frequency: freq,
+      ...extraFields,
     };
   }
   return {
@@ -81,6 +86,7 @@ export function buildMixPlanDraft(totalAmount, frequency, weights) {
     amount,
     currency: 'CNY',
     frequency: freq,
+    ...extraFields,
     portfolio: {
       legs,
       cashPct,

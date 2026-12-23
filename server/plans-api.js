@@ -1,6 +1,6 @@
 import { authConfigured, authenticate, completeLogin, endSession, plansOrigin, startLogin } from './plans-auth.js';
 import { barkConfigured } from './bark.js';
-import { readExecutionSummary } from './execution-summary.js';
+import { readExecutionSummaryAndCashflows } from './execution-summary.js';
 import { backfillPendingNavs, beijingDateParts, beijingDateToMs, fetchEastmoneyNavForDate, isCnFundCode, isValidYmd, resolveFundNavDate } from './fund-nav.js';
 import { anyChannelConfigured, sendNotifications, webhookConfigured } from './notify.js';
 import { nextReminder, normalizePlan } from './plans-schedule.js';
@@ -130,11 +130,15 @@ export async function handlePlans(request, env, deps = {}) {
     if (path === base && method === 'GET') {
       const backfill = await backfillPendingNavs(db, now, deps.fetcher ?? fetch);
       const { results } = await db.prepare('SELECT * FROM plans ORDER BY created_at DESC, id').bind().all();
-      const [executions, executionSummary] = await Promise.all([readExecutions(db), readExecutionSummary(db)]);
+      const [executions, { executionSummary, executionCashflows }] = await Promise.all([
+        readExecutions(db),
+        readExecutionSummaryAndCashflows(db),
+      ]);
       return reply({
         plans: results.map(publicPlan),
         executions,
         executionSummary,
+        executionCashflows,
         autoFilledNavCount: backfill.updated,
         barkConfigured: barkConfigured(env),
         webhookConfigured: webhookConfigured(env),
@@ -291,13 +295,19 @@ export async function handlePlans(request, env, deps = {}) {
           errors.push(`第 ${i + 1} 行：${cause.message || '写入失败'}`);
         }
       }
-      const [executions, executionSummary] = await Promise.all([readExecutions(db), readExecutionSummary(db)]);
-      return reply({ imported, skipped, errors: errors.slice(0, 10), executions, executionSummary }, imported > 0 ? 201 : 400);
+      const [executions, { executionSummary, executionCashflows }] = await Promise.all([
+        readExecutions(db),
+        readExecutionSummaryAndCashflows(db),
+      ]);
+      return reply({ imported, skipped, errors: errors.slice(0, 10), executions, executionSummary, executionCashflows }, imported > 0 ? 201 : 400);
     }
     if (path === `${base}/checkins/sync-nav` && method === 'POST') {
       const backfill = await backfillPendingNavs(db, now, deps.fetcher ?? fetch);
-      const [executions, executionSummary] = await Promise.all([readExecutions(db), readExecutionSummary(db)]);
-      return reply({ updated: backfill.updated, checked: backfill.checked, executions, executionSummary });
+      const [executions, { executionSummary, executionCashflows }] = await Promise.all([
+        readExecutions(db),
+        readExecutionSummaryAndCashflows(db),
+      ]);
+      return reply({ updated: backfill.updated, checked: backfill.checked, executions, executionSummary, executionCashflows });
     }
     if (path === `${base}/checkins` && method === 'GET') {
       const rawPlanId = url.searchParams.get('planId');
@@ -418,11 +428,12 @@ export async function handlePlans(request, env, deps = {}) {
       } catch (cause) {
         return error(cause.message || '打卡记录保存失败', 503);
       }
-      const executionSummary = await readExecutionSummary(db);
+      const { executionSummary, executionCashflows } = await readExecutionSummaryAndCashflows(db);
       return reply({
         execution: inserted[0],
         ...(Array.isArray(body?.items) ? { executions: inserted } : {}),
         executionSummary,
+        executionCashflows,
       }, 201);
     }
     const execIdMatch = path.match(/^\/api\/plans\/checkins\/([\da-f-]{36})$/);
@@ -457,17 +468,18 @@ export async function handlePlans(request, env, deps = {}) {
         await db.prepare('UPDATE plan_executions SET unit_price=?, shares=?, note=? WHERE id=?')
           .bind(unitPrice, shares, note, existing.id).run();
       }
-      const executionSummary = await readExecutionSummary(db);
+      const { executionSummary, executionCashflows } = await readExecutionSummaryAndCashflows(db);
       return reply({
         execution: publicExecution({ ...existing, unit_price: unitPrice, shares, nav_date: navDate, note }),
         executionSummary,
+        executionCashflows,
       });
     }
     if (method === 'DELETE' && execIdMatch) {
       const result = await db.prepare('DELETE FROM plan_executions WHERE id=?').bind(execIdMatch[1]).run();
       if (!result.meta.changes) return error('找不到该打卡记录', 404);
-      const executionSummary = await readExecutionSummary(db);
-      return reply({ ok: true, executionSummary });
+      const { executionSummary, executionCashflows } = await readExecutionSummaryAndCashflows(db);
+      return reply({ ok: true, executionSummary, executionCashflows });
     }
     const idMatch = path.match(/^\/api\/plans\/([\da-f-]{36})$/);
     if (method === 'DELETE' && idMatch) {

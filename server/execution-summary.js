@@ -89,7 +89,24 @@ export function summarizeExecutions(rows) {
   });
 }
 
-export async function readExecutionSummary(db) {
+export function extractExecutionCashflows(rows) {
+  const out = [];
+  for (const row of rows) {
+    const shares = Number(row.shares) || 0;
+    const amount = Number(row.amount) || 0;
+    if (!(shares > 0) || !(amount > 0) || !Number.isFinite(row.executed_at)) continue;
+    out.push({
+      planId: row.plan_id,
+      ...(typeof row.symbol === 'string' && row.symbol ? { symbol: row.symbol.trim().toUpperCase() } : {}),
+      amount: Math.round(amount * 100) / 100,
+      side: row.side === 'sell' ? 'sell' : 'buy',
+      executedAt: row.executed_at,
+    });
+  }
+  return out;
+}
+
+export async function readExecutionSummaryAndCashflows(db) {
   for (const cols of [
     'plan_id, symbol, amount, shares, side, executed_at, id',
     'plan_id, symbol, amount, shares, executed_at, id',
@@ -99,10 +116,18 @@ export async function readExecutionSummary(db) {
       const { results } = await db.prepare(
         `SELECT ${cols} FROM plan_executions ORDER BY executed_at ASC, id ASC`,
       ).bind().all();
-      return summarizeExecutions(results);
+      return {
+        executionSummary: summarizeExecutions(results),
+        executionCashflows: extractExecutionCashflows(results),
+      };
     } catch {
       // Fallback for older schemas.
     }
   }
-  return [];
+  return { executionSummary: [], executionCashflows: [] };
+}
+
+export async function readExecutionSummary(db) {
+  const { executionSummary } = await readExecutionSummaryAndCashflows(db);
+  return executionSummary;
 }

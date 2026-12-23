@@ -33,6 +33,7 @@ const sharesFormat = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, 
 const plans = ref(null);
 const executions = ref([]);
 const executionSummary = ref(null);
+const executionCashflows = ref(null);
 const hasMoreExecutions = ref(false);
 const visibleLimit = ref(20);
 const checkinFilter = ref('all');
@@ -286,6 +287,8 @@ const executionStats = computed(() => {
 const portfolioDashboard = computed(() => computePortfolioDashboard({
   plans: plans.value || [],
   executions: executions.value,
+  executionCashflows: executionCashflows.value,
+  hasMoreExecutions: hasMoreExecutions.value,
   summaryMap: executionStats.value,
   quotesBySymbol: quotesBySymbol.value,
   fxRate: latestUsdCnyRate(typeof window !== 'undefined' ? window.FX_DATA : null),
@@ -596,6 +599,7 @@ async function loadPlans(feedback = '') {
     plans.value = data.plans;
     executions.value = Array.isArray(data.executions) ? data.executions : [];
     executionSummary.value = Array.isArray(data.executionSummary) ? data.executionSummary : null;
+    executionCashflows.value = Array.isArray(data.executionCashflows) ? data.executionCashflows : null;
     hasMoreExecutions.value = executions.value.length >= 100;
     barkConfigured.value = data.barkConfigured;
     webhookConfigured.value = Boolean(data.webhookConfigured);
@@ -672,6 +676,7 @@ async function logout() {
     plans.value = null;
     executions.value = [];
     executionSummary.value = null;
+    executionCashflows.value = null;
     resetForm();
     status.value = '';
     await loadPlans();
@@ -852,6 +857,7 @@ async function postPlanCheckinEntries(planId, body) {
   if (!added.length) throw new Error();
   executions.value = [...added, ...executions.value].sort((a, b) => (b.executedAt || 0) - (a.executedAt || 0));
   if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
+  if (Array.isArray(data.executionCashflows)) executionCashflows.value = data.executionCashflows;
   if (added.some(item => item.shares > 0)) refreshQuotesForPricedHoldings();
   return added;
 }
@@ -988,6 +994,9 @@ function confirmDelete() {
     executions.value = executions.value.filter(row => row.planId !== plan.id);
     if (Array.isArray(executionSummary.value)) {
       executionSummary.value = executionSummary.value.filter(row => row.planId !== plan.id);
+    }
+    if (Array.isArray(executionCashflows.value)) {
+      executionCashflows.value = executionCashflows.value.filter(row => row.planId !== plan.id);
     }
     if (checkinFilter.value === plan.id) checkinFilter.value = 'all';
     if (editing.value?.id === plan.id) resetForm();
@@ -1150,6 +1159,7 @@ function submitCheckin(plan) {
       if (!added.length) throw new Error();
       executions.value = [...added, ...executions.value].sort((a, b) => (b.executedAt || 0) - (a.executedAt || 0));
       if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
+      if (Array.isArray(data.executionCashflows)) executionCashflows.value = data.executionCashflows;
       checkinPlanId.value = null;
       return `已按组合权重记录 ${added.length} 笔实盘买入（${added.map(e => `${e.symbol} ${amountFormat.format(e.amount)}`).join('、')} ${plan.currency}）。`;
     }, '无法记录组合打卡，请稍后重试。');
@@ -1191,6 +1201,7 @@ function submitCheckin(plan) {
     if (!data?.execution?.id) throw new Error();
     executions.value = [data.execution, ...executions.value].sort((a, b) => (b.executedAt || 0) - (a.executedAt || 0));
     if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
+    if (Array.isArray(data.executionCashflows)) executionCashflows.value = data.executionCashflows;
     checkinPlanId.value = null;
     if (data.execution.shares > 0) refreshQuotesForPricedHoldings();
     const actionLabel = data.execution.side === 'sell' ? '卖出' : '买入';
@@ -1225,6 +1236,7 @@ function submitEditExecutionPrice(exec) {
     if (!data?.execution?.id) throw new Error();
     executions.value = executions.value.map(row => row.id === data.execution.id ? data.execution : row);
     if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
+    if (Array.isArray(data.executionCashflows)) executionCashflows.value = data.executionCashflows;
     editingExecId.value = null;
     refreshQuotesForPricedHoldings();
     return `已更新 ${exec.symbol} 净值为 ${priceFormat.format(data.execution.unitPrice)}（折算 ${sharesFormat.format(data.execution.shares)} 份）。`;
@@ -1241,6 +1253,7 @@ async function syncPendingNavsNow() {
     const data = await request(`${endpoint}/checkins/sync-nav`, { method: 'POST' });
     if (Array.isArray(data?.executions)) executions.value = data.executions;
     if (Array.isArray(data?.executionSummary)) executionSummary.value = data.executionSummary;
+    if (Array.isArray(data?.executionCashflows)) executionCashflows.value = data.executionCashflows;
     if (data?.updated > 0) {
       refreshQuotesForPricedHoldings();
       status.value = `已自动补录 ${data.updated} 条确认净值。`;
@@ -1260,6 +1273,7 @@ function deleteExecution(exec) {
     if (data?.ok !== true) throw new Error();
     executions.value = executions.value.filter(row => row.id !== exec.id);
     if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
+    if (Array.isArray(data.executionCashflows)) executionCashflows.value = data.executionCashflows;
     return '打卡记录已删除。';
   }, '无法删除打卡记录，请稍后重试。');
 }
@@ -1316,6 +1330,7 @@ async function submitCsvImport() {
     }
     if (Array.isArray(data.executions)) executions.value = data.executions;
     if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
+    if (Array.isArray(data.executionCashflows)) executionCashflows.value = data.executionCashflows;
     csvImportText.value = '';
     showCsvImport.value = false;
     refreshQuotesForPricedHoldings();
@@ -1494,11 +1509,29 @@ onMounted(() => {
               {{ portfolioDashboard.dailyPnlCny >= 0 ? '+' : '' }}¥{{ amountFormat.format(portfolioDashboard.dailyPnlCny) }}
             </strong>
           </div>
-          <div v-if="portfolioDashboard.xirrPct != null">
+          <div v-if="portfolioDashboard.xirrPct != null || portfolioDashboard.xirrStatus === 'too_short' || portfolioDashboard.xirrStatus === 'incomplete'">
             <small>实盘年化收益率（XIRR）</small>
-            <strong :class="portfolioDashboard.xirrPct >= 0 ? 'pnl-up' : 'pnl-down'">
-              {{ portfolioDashboard.xirrPct >= 0 ? '+' : '' }}{{ portfolioDashboard.xirrPct.toFixed(2) }}%
-            </strong>
+            <template v-if="portfolioDashboard.xirrPct != null">
+              <strong :class="portfolioDashboard.xirrPct >= 0 ? 'pnl-up' : 'pnl-down'">
+                {{ portfolioDashboard.xirrPct >= 0 ? '+' : '' }}{{ portfolioDashboard.xirrPct.toFixed(2) }}%
+              </strong>
+              <span v-if="portfolioDashboard.xirrShortSpan" class="sub">
+                已持仓 {{ portfolioDashboard.xirrSpanDays }} 天<template v-if="portfolioDashboard.xirrWeightedDays != null">（资金均持约 {{ portfolioDashboard.xirrWeightedDays }} 天）</template>· 短期年化仅供参考
+              </span>
+              <span v-else-if="portfolioDashboard.xirrSpanDays != null" class="sub">
+                已持仓 {{ portfolioDashboard.xirrSpanDays }} 天
+              </span>
+            </template>
+            <template v-else-if="portfolioDashboard.xirrStatus === 'too_short'">
+              <strong class="plans-muted">持仓满 30 天后展示</strong>
+              <span class="sub">
+                当前仅持仓 {{ portfolioDashboard.xirrSpanDays }} 天<template v-if="portfolioDashboard.xirrWeightedDays != null">（均持约 {{ portfolioDashboard.xirrWeightedDays }} 天）</template>，短期年化易放大失真
+              </span>
+            </template>
+            <template v-else-if="portfolioDashboard.xirrStatus === 'incomplete'">
+              <strong class="plans-muted">需加载全部记录</strong>
+              <span class="sub">历史打卡未全部加载，暂不估算年化</span>
+            </template>
           </div>
         </div>
 
@@ -2168,6 +2201,7 @@ onMounted(() => {
 .plans-ledger-line { font-variant-numeric: tabular-nums; }
 .pnl-up { color: #28754f; }
 .pnl-down { color: #b64c45; }
+.plans-muted { color: var(--text-secondary); }
 .plans-checkin-form {
   margin-top: 10px;
   padding: 10px;

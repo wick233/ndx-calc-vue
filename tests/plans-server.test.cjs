@@ -397,6 +397,16 @@ test('Sell check-ins compute realized P&L, CSV batch import works, and Cron appe
   assert.equal(imp.executionSummary[0].totalShares, 1);
   assert.equal(imp.executionSummary[0].avgCost, 100);
   assert.equal(imp.executionSummary[0].realizedPnl, 50);
+  assert.equal(imp.executionCashflows.length, 2);
+  assert.equal(imp.executionCashflows[0].side, 'buy');
+  assert.equal(imp.executionCashflows[0].amount, 200);
+  assert.equal(imp.executionCashflows[1].side, 'sell');
+  assert.equal(imp.executionCashflows[1].amount, 150);
+
+  const listed = await handlePlans(request('/api/plans'), cfg, deps);
+  assert.equal(listed.status, 200);
+  const listedBody = await listed.json();
+  assert.equal(listedBody.executionCashflows.length, 2);
 
   // Cron with -20% drawdown triggers ×2 dip boost message and includes daily change!
   const sent = [];

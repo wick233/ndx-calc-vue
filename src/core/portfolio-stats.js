@@ -1,4 +1,7 @@
 const DAY_MS = 86_400_000;
+export const XIRR_MIN_SPAN_DAYS = 30;
+export const XIRR_SHORT_SPAN_DAYS = 90;
+export const XIRR_SHORT_WEIGHTED_DAYS = 45;
 
 export function latestUsdCnyRate(fxData) {
   const closes = fxData?.closes;
@@ -13,9 +16,9 @@ export function latestUsdCnyRate(fxData) {
 /**
  * Computes money-weighted annualized return (XIRR) for irregular cashflows.
  * Each item: { time: number (ms), amount: number (negative for buys/outflows, positive for sells/terminal value) }.
- * Returns annualized rate as a decimal (e.g. 0.15 for 15%), or null when undefined / span < 7 days.
+ * Returns annualized rate as a decimal (e.g. 0.15 for 15%), or null when undefined / span < minDays (default 30 days).
  */
-export function computeXirr(cashflows) {
+export function computeXirr(cashflows, { minDays = XIRR_MIN_SPAN_DAYS } = {}) {
   if (!Array.isArray(cashflows) || cashflows.length < 2) return null;
   const clean = cashflows
     .filter(cf => Number.isFinite(cf?.time) && Number.isFinite(cf?.amount) && Math.abs(cf.amount) > 1e-8)
@@ -26,7 +29,8 @@ export function computeXirr(cashflows) {
   if (!hasNeg || !hasPos) return null;
   const t0 = clean[0].time;
   const tEnd = clean[clean.length - 1].time;
-  if ((tEnd - t0) < 7 * DAY_MS) return null;
+  const minSpanDays = Number.isFinite(minDays) && minDays > 0 ? minDays : XIRR_MIN_SPAN_DAYS;
+  if ((tEnd - t0) < minSpanDays * DAY_MS) return null;
 
   const years = clean.map(cf => (cf.time - t0) / (365 * DAY_MS));
   const npv = rate => {
@@ -62,6 +66,8 @@ export function computeXirr(cashflows) {
 export function computePortfolioDashboard({
   plans = [],
   executions = [],
+  executionCashflows = null,
+  hasMoreExecutions = false,
   summaryMap = new Map(),
   quotesBySymbol = {},
   fxRate = 7.2,
@@ -173,20 +179,24 @@ export function computePortfolioDashboard({
     .filter(exec => pricedPlanIds.has(exec.planId) && Number(exec.shares) > 0 && Number.isFinite(exec.executedAt))
     .sort((a, b) => a.executedAt - b.executedAt);
 
-  const cashflows = [];
   const sharesByKey = new Map();
   const lastPriceByKey = new Map();
   const currencyByKey = new Map();
+  const currencyByPlan = new Map(plans.map(p => [p.id, p.currency]));
+  const loadedPricedBuysByPlan = new Map();
   let netInvestedCny = 0;
   const investedPoints = [];
   const valuePoints = [];
 
   for (const exec of chronological) {
+    const execCurrency = exec.currency || currencyByPlan.get(exec.planId) || 'CNY';
     const assetKey = `${exec.planId}:${exec.symbol}`;
-    currencyByKey.set(assetKey, exec.currency || 'CNY');
-    const amtCny = toCny(Number(exec.amount) || 0, exec.currency);
+    currencyByKey.set(assetKey, execCurrency);
+    const amtCny = toCny(Number(exec.amount) || 0, execCurrency);
     const isSell = exec.side === 'sell';
-    cashflows.push({ time: exec.executedAt, amount: isSell ? amtCny : -amtCny });
+    if (!isSell) {
+      loadedPricedBuysByPlan.set(exec.planId, (loadedPricedBuysByPlan.get(exec.planId) || 0) + 1);
+    }
     netInvestedCny += isSell ? -amtCny : amtCny;
     const prevShares = sharesByKey.get(assetKey) || 0;
     const nextShares = isSell ? Math.max(0, prevShares - Number(exec.shares)) : prevShares + Number(exec.shares);
@@ -202,17 +212,91 @@ export function computePortfolioDashboard({
     valuePoints.push({ time: exec.executedAt, value: estValCny });
   }
 
-  if (totalMarketValueCny > 0) {
-    cashflows.push({ time: nowMs, amount: totalMarketValueCny });
-    if (investedPoints.length) {
-      const lastTime = investedPoints[investedPoints.length - 1].time;
-      const pointTime = nowMs > lastTime ? nowMs : lastTime + DAY_MS;
-      investedPoints.push({ time: pointTime, value: Math.max(0, netInvestedCny) });
-      valuePoints.push({ time: pointTime, value: totalMarketValueCny });
+  if (totalMarketValueCny > 0 && investedPoints.length) {
+    const lastTime = investedPoints[investedPoints.length - 1].time;
+    const pointTime = nowMs > lastTime ? nowMs : lastTime + DAY_MS;
+    investedPoints.push({ time: pointTime, value: Math.max(0, netInvestedCny) });
+    valuePoints.push({ time: pointTime, value: totalMarketValueCny });
+  }
+
+  const hasFullCashflows = Array.isArray(executionCashflows);
+  let xirrIncomplete = false;
+  if (!hasFullCashflows) {
+    if (hasMoreExecutions) {
+      xirrIncomplete = true;
+    } else {
+      for (const planId of pricedPlanIds) {
+        const stat = summaryMap.get(planId);
+        const expectedBuys = Number(stat?.pricedCount);
+        const loadedBuys = loadedPricedBuysByPlan.get(planId) || 0;
+        if (Number.isFinite(expectedBuys) && expectedBuys > loadedBuys) {
+          xirrIncomplete = true;
+          break;
+        }
+      }
     }
   }
 
-  const xirr = computeXirr(cashflows);
+  const cashflows = [];
+  if (!xirrIncomplete) {
+    const rawSource = hasFullCashflows
+      ? executionCashflows.filter(cf => pricedPlanIds.has(cf?.planId) && Number(cf?.amount) > 0 && Number.isFinite(cf?.executedAt))
+      : chronological;
+    for (const cf of rawSource) {
+      const amtCny = toCny(Number(cf.amount) || 0, cf.currency || currencyByPlan.get(cf.planId) || 'CNY');
+      const isSell = cf.side === 'sell';
+      cashflows.push({ time: cf.executedAt, amount: isSell ? amtCny : -amtCny });
+    }
+    if (totalMarketValueCny > 0) {
+      cashflows.push({ time: nowMs, amount: totalMarketValueCny });
+    }
+  }
+
+  let xirr = null;
+  let xirrSpanDays = null;
+  let xirrWeightedDays = null;
+  let xirrShortSpan = false;
+  let xirrStatus = xirrIncomplete ? 'incomplete' : null;
+
+  if (!xirrIncomplete) {
+    const cleanCf = cashflows
+      .filter(cf => Number.isFinite(cf?.time) && Number.isFinite(cf?.amount) && Math.abs(cf.amount) > 1e-8)
+      .sort((a, b) => a.time - b.time);
+    const hasNeg = cleanCf.some(cf => cf.amount < 0);
+    const hasPos = cleanCf.some(cf => cf.amount > 0);
+    if (cleanCf.length >= 2 && hasNeg && hasPos) {
+      const t0 = cleanCf[0].time;
+      const tEnd = cleanCf[cleanCf.length - 1].time;
+      const spanDaysFloat = Math.max(0, (tEnd - t0) / DAY_MS);
+      xirrSpanDays = Math.floor(spanDaysFloat);
+
+      let negWeightSum = 0;
+      let negDayWeightSum = 0;
+      for (const cf of cleanCf) {
+        if (cf.amount < 0) {
+          const w = Math.abs(cf.amount);
+          negWeightSum += w;
+          negDayWeightSum += w * Math.max(0, (tEnd - cf.time) / DAY_MS);
+        }
+      }
+      if (negWeightSum > 0) {
+        xirrWeightedDays = Math.round(negDayWeightSum / negWeightSum);
+      }
+
+      if (spanDaysFloat < XIRR_MIN_SPAN_DAYS) {
+        xirrStatus = 'too_short';
+        xirrShortSpan = true;
+      } else {
+        xirr = computeXirr(cleanCf, { minDays: XIRR_MIN_SPAN_DAYS });
+        if (xirr != null) {
+          xirrShortSpan = spanDaysFloat < XIRR_SHORT_SPAN_DAYS
+            || (xirrWeightedDays != null && xirrWeightedDays < XIRR_SHORT_WEIGHTED_DAYS);
+          xirrStatus = xirrShortSpan ? 'short_span' : 'ready';
+        }
+      }
+    }
+  }
+
   const equitySeries = investedPoints.length >= 2
     ? [
       { name: '累计净投入', points: investedPoints },
@@ -231,6 +315,10 @@ export function computePortfolioDashboard({
     totalReturnPct,
     dailyPnlCny: hasDailyPnl ? totalDailyPnlCny : null,
     xirrPct: xirr != null ? xirr * 100 : null,
+    xirrSpanDays,
+    xirrWeightedDays,
+    xirrShortSpan,
+    xirrStatus,
     byCurrency,
     holdings,
     equitySeries,

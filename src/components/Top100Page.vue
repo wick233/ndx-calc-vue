@@ -59,7 +59,17 @@ const filteredStocks = computed(() => {
   if (sort.value === 'mover') return [...result].sort((a, b) => (b.chg_pct ?? -Infinity) - (a.chg_pct ?? -Infinity));
   return [...result].sort((a, b) => Number(watchlist.value.has(b.symbol)) - Number(watchlist.value.has(a.symbol)));
 });
+const hasWeights = computed(() => index.value !== 'top100' && stocks.value.some(item => item.weight_pct != null));
+const rankSortLabel = computed(() => {
+  if (index.value === 'top100') return '市值顺序';
+  return hasWeights.value ? '权重顺序' : '指数顺序';
+});
 const selectedStock = computed(() => stocks.value.find(item => item.symbol === selected.value));
+const selectedMarketCapB = computed(() => {
+  const liveCap = profile.value?.metrics?.market_cap;
+  if (Number.isFinite(liveCap) && liveCap > 0) return liveCap / 1e9;
+  return selectedStock.value?.market_cap_b ?? null;
+});
 const chartPoints = computed(() => bars.value.map(([date, , value]) => ({ date, time: Date.parse(date), value }))
   .filter(point => Number.isFinite(point.time) && Number.isFinite(point.value)));
 const stockMetrics = computed(() => computePriceMetrics(chartPoints.value));
@@ -134,6 +144,13 @@ async function loadDetail(symbol = selected.value) {
     if (id !== requestId.value) return;
     bars.value = history.bars || [];
     profile.value = fundamentals;
+    const liveCap = fundamentals?.metrics?.market_cap;
+    if (Number.isFinite(liveCap) && liveCap > 0) {
+      const capB = liveCap / 1e9;
+      stocks.value = stocks.value.map(stock => (
+        stock.symbol === symbol && !stock.market_cap_b ? { ...stock, market_cap_b: capB } : stock
+      ));
+    }
   } catch (cause) {
     if (id === requestId.value) error.value = `行情加载失败：${cause.message}`;
   } finally {
@@ -279,9 +296,24 @@ function formatMoney(value) {
 function formatPercent(value) {
   return value == null ? '—' : `${Number(value) >= 0 ? '+' : ''}${Number(value).toFixed(2)}%`;
 }
+function formatWeight(value) {
+  return value == null ? '—' : `${Number(value).toFixed(2)}%`;
+}
 function displayCap(value) {
   if (!value) return '—';
   return Number(value) >= 1000 ? `$${(value / 1000).toFixed(2)}T` : `$${Math.round(value)}B`;
+}
+function formatSidebarSize(stock) {
+  if (sort.value === 'mover') return formatPercent(stock.chg_pct);
+  if (hasWeights.value) {
+    return stock.weight_pct != null ? formatWeight(stock.weight_pct) : displayCap(stock.market_cap_b);
+  }
+  return displayCap(stock.market_cap_b);
+}
+function sidebarSizeTitle(stock) {
+  if (sort.value === 'mover') return `区间涨跌幅 ${formatPercent(stock.chg_pct)}`;
+  if (hasWeights.value && stock.weight_pct != null) return `指数权重 ${formatWeight(stock.weight_pct)}`;
+  return `市值 ${displayCap(stock.market_cap_b)}`;
 }
 
 watch(index, () => {
@@ -325,7 +357,7 @@ onMounted(async () => {
         <div class="top100-rail-head"><h2>公司索引</h2><span>{{ filteredStocks.length }} 家</span></div>
         <label class="top100-search">搜索公司或代码<input v-model="query" type="search" placeholder="如 AAPL、苹果" /></label>
         <div class="top100-sort" role="group" aria-label="排序">
-          <button class="btn" :aria-pressed="sort === 'rank'" type="button" @click="sort = 'rank'">市值顺序</button>
+          <button class="btn" :aria-pressed="sort === 'rank'" type="button" @click="sort = 'rank'">{{ rankSortLabel }}</button>
           <button class="btn" :aria-pressed="sort === 'name'" type="button" @click="sort = 'name'">名称 A-Z</button>
           <button class="btn" :aria-pressed="sort === 'mover'" type="button" @click="sort = 'mover'">涨跌榜</button>
           <button class="btn" :aria-pressed="onlyWatchlist" type="button" @click="onlyWatchlist = !onlyWatchlist">自选 ({{ watchlist.size }})</button>
@@ -337,7 +369,7 @@ onMounted(async () => {
         </p>
         <div class="top100-list">
           <button v-for="(stock, position) in filteredStocks" :key="stock.symbol" class="top100-stock" :class="{ active: selected === stock.symbol }" type="button" @click="selectStock(stock.symbol)">
-            <span class="top100-rank">{{ String(stock.rank || position + 1).padStart(2, '0') }}</span><span class="top100-symbol">{{ watchlist.has(stock.symbol) ? '★ ' : '' }}{{ stock.symbol }}<small>{{ stock.name }}</small></span><span class="top100-size">{{ sort === 'mover' ? formatPercent(stock.chg_pct) : displayCap(stock.market_cap_b) }}</span>
+            <span class="top100-rank">{{ String(stock.rank || position + 1).padStart(2, '0') }}</span><span class="top100-symbol">{{ watchlist.has(stock.symbol) ? '★ ' : '' }}{{ stock.symbol }}<small>{{ stock.name }}</small></span><span class="top100-size" :title="sidebarSizeTitle(stock)">{{ formatSidebarSize(stock) }}</span>
           </button>
           <p v-if="!filteredStocks.length" class="top100-muted">没有匹配的公司</p>
         </div>
@@ -370,7 +402,8 @@ onMounted(async () => {
             </div>
             <div class="top100-metrics">
               <div><small>区间表现</small><strong :class="{ positive: (selectedStock?.chg_pct ?? stockMetrics?.returnPct ?? 0) > 0, negative: (selectedStock?.chg_pct ?? stockMetrics?.returnPct ?? 0) < 0 }">{{ formatPercent(selectedStock?.chg_pct ?? stockMetrics?.returnPct) }}</strong></div>
-              <div><small>市值</small><strong>{{ displayCap(selectedStock?.market_cap_b) }}</strong></div>
+              <div v-if="selectedStock?.weight_pct != null"><small>指数权重</small><strong>{{ formatWeight(selectedStock.weight_pct) }}</strong></div>
+              <div><small>市值</small><strong>{{ displayCap(selectedMarketCapB) }}</strong></div>
               <div><small>区间最高 / 最低</small><strong>{{ stockMetrics ? `${formatMoney(stockMetrics.high)} / ${formatMoney(stockMetrics.low)}` : '—' }}</strong></div>
               <div><small>距区间高点回撤</small><strong :class="{ negative: stockMetrics && stockMetrics.drawdownFromHigh < 0 }">{{ stockMetrics ? `${stockMetrics.drawdownFromHigh.toFixed(2)}%` : '—' }}</strong></div>
               <div><small>区间最大回撤</small><strong :class="{ negative: stockMetrics && stockMetrics.maxDrawdown < 0 }">{{ stockMetrics ? `${stockMetrics.maxDrawdown.toFixed(2)}%` : '—' }}</strong></div>

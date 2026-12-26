@@ -894,3 +894,65 @@ test('supports editing monthly budget bidirectionally, QDII limit warning, live 
   assert.equal(await page.locator('#n_yrs').inputValue(), '20');
   assert.equal(await page.locator('#n_lump').inputValue(), '2500'); // 1000 shares * 2.5 NAV!
 }));
+
+test('Top100 ndx100 shows index weights instead of dashes and backfills live market cap', () => withPage(async ({ page, origin, mockApi }) => {
+  const days = ['2026-11-28', '2026-12-01'];
+  const datasets = {
+    top100: [
+      { rank: 1, symbol: 'AAPL', name: 'Apple', weight_pct: null, market_cap_b: 3350, sector: '科技' },
+    ],
+    ndx100: [
+      { rank: 1, symbol: 'NVDA', name: 'NVIDIA', weight_pct: 8.61, market_cap_b: 3000, sector: '半导体' },
+      { rank: 2, symbol: 'LRCX', name: 'Lam Research', weight_pct: 0.85, market_cap_b: null, sector: '半导体' },
+    ],
+    sp500: [
+      { rank: 1, symbol: 'AAPL', name: 'Apple', weight_pct: null, market_cap_b: 3350, sector: '科技' },
+      { rank: 2, symbol: 'INTC', name: 'Intel', weight_pct: null, market_cap_b: null, sector: '半导体' },
+    ],
+  };
+  const liveCaps = {
+    LRCX: 215e9,
+    INTC: 112e9,
+  };
+  mockApi(route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/top100/indices') {
+      return route.fulfill({ json: [{ id: 'top100', name: '市值 Top100' }, { id: 'sp500', name: '标普500' }, { id: 'ndx100', name: '纳指100' }] });
+    }
+    if (url.pathname === '/api/top100/stocks') {
+      const idx = url.searchParams.get('index') || 'top100';
+      return route.fulfill({ json: datasets[idx] || [] });
+    }
+    if (url.pathname === '/api/top100/rank') {
+      const idx = url.searchParams.get('index') || 'top100';
+      return route.fulfill({ json: (datasets[idx] || []).map(row => ({ symbol: row.symbol, name: row.name, chg_pct: 1.2, price: 100 })) });
+    }
+    if (url.pathname.startsWith('/api/top100/stock/')) {
+      return route.fulfill({ json: { bars: days.map((d, i) => [d, 100 + i, 101 + i]) } });
+    }
+    if (url.pathname.startsWith('/api/top100/fundamentals/')) {
+      const sym = url.pathname.split('/').at(-1);
+      return route.fulfill({ json: { ticker: sym, name: sym, sector: '半导体', metrics: liveCaps[sym] ? { market_cap: liveCaps[sym] } : {} } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`${origin}/top100`);
+  await page.getByRole('button', { name: '市值顺序' }).waitFor();
+  assert.equal(await page.locator('.top100-stock .top100-size').first().textContent(), '$3.35T');
+
+  await page.getByRole('button', { name: '纳指100' }).click();
+  await page.getByRole('button', { name: '权重顺序' }).waitFor();
+  const ndxSizes = await page.locator('.top100-stock .top100-size').allTextContents();
+  assert.deepEqual(ndxSizes, ['8.61%', '0.85%']);
+  await page.getByRole('button', { name: /LRCX/ }).click();
+  await page.locator('.top100-metrics').getByText('0.85%').waitFor();
+  await page.locator('.top100-metrics').getByText('$215B').waitFor();
+
+  await page.getByRole('button', { name: '标普500' }).click();
+  await page.getByRole('button', { name: '指数顺序' }).waitFor();
+  assert.equal(await page.locator('.top100-stock .top100-size').nth(1).textContent(), '—');
+  await page.getByRole('button', { name: /INTC/ }).click();
+  await page.locator('.top100-metrics').getByText('$112B').waitFor();
+  assert.equal(await page.locator('.top100-stock .top100-size').nth(1).textContent(), '$112B');
+}));

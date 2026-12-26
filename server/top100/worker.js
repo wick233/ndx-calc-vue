@@ -100,7 +100,8 @@ async function indexConstituents(id) {
         if (cells.length < 4 || !/^[A-Z0-9.-]+$/.test(cells[2])) return null;
         // Yahoo and the bundled lists write share classes with a dash (BRK-B), not a dot.
         const symbol = cells[2].replace(/\./g, "-");
-        return constituentRow(Number.parseInt(cells[0], 10) || 0, symbol, cells[1], Number.parseFloat(cells[3].replace(/[^0-9.-]/g, "")) || null);
+        const parsedWeight = Number.parseFloat(cells[3].replace(/[^0-9.-]/g, ""));
+        return constituentRow(Number.parseInt(cells[0], 10) || 0, symbol, cells[1], Number.isFinite(parsedWeight) ? parsedWeight : null);
       }).filter(Boolean);
       if (rows.length) return { live: true, rows };
     } catch { /* use bundled fallback */ }

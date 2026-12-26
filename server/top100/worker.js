@@ -109,16 +109,124 @@ async function indexConstituents(id) {
   return { live: false, rows: fallback.map(([rank, symbol, name]) => constituentRow(rank, symbol, name, null)) };
 }
 
-// Cached constituent list shared by the stocks, quote and rank routes. A scraped list
-// is kept for 6 hours; the short bundled fallback only for 10 minutes, so a transient
-// scrape failure does not pin the fallback list for hours.
+const TENCENT_BATCH_SIZE = 60;
+const YAHOO_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+let yahooSession = { cookie: "", crumb: "", expiresAt: 0 };
+
+function toTencentSymbol(symbol) {
+  return `us${String(symbol).toUpperCase().replace(/-/g, ".")}`;
+}
+function fromTencentSymbol(raw) {
+  return String(raw).toUpperCase().replace(/\./g, "-");
+}
+function parseFinite(raw) {
+  if (raw == null || raw === "") return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+function decodeQuoteBuffer(buffer) {
+  try { return new TextDecoder("gbk").decode(buffer); }
+  catch { return new TextDecoder("utf-8").decode(buffer); }
+}
+function parseTencentQuotes(text) {
+  const map = new Map();
+  for (const rawLine of String(text || "").split(";")) {
+    const match = rawLine.match(/v_us([A-Za-z0-9.]+)="([^"]*)"/);
+    if (!match) continue;
+    const symbol = fromTencentSymbol(match[1]);
+    const parts = match[2].split("~");
+    if (parts.length < 46) continue;
+    const capYi = parseFinite(parts[45]);
+    const price = parseFinite(parts[3]);
+    map.set(symbol, {
+      symbol,
+      name: parts[46]?.trim() || null,
+      price: price != null && price > 0 ? price : null,
+      currency: parts[35]?.trim() || "USD",
+      trailing_pe: parseFinite(parts[39]),
+      market_cap: capYi != null && capYi > 0 ? capYi * 1e8 : null,
+      market_cap_b: capYi != null && capYi > 0 ? Number((capYi / 10).toFixed(2)) : null,
+      trailing_eps: parseFinite(parts[47]),
+      fifty_two_week_high: parseFinite(parts[48]),
+      fifty_two_week_low: parseFinite(parts[49]),
+      price_to_book: parseFinite(parts[51]),
+      dividend_yield_pct: parseFinite(parts[52]),
+    });
+  }
+  return map;
+}
+async function fetchTencentQuotes(symbols, fetcher = fetch) {
+  const unique = [...new Set(symbols.map((s) => String(s || "").trim().toUpperCase()).filter(Boolean))];
+  const merged = new Map();
+  if (!unique.length) return merged;
+  const chunks = [];
+  for (let i = 0; i < unique.length; i += TENCENT_BATCH_SIZE) chunks.push(unique.slice(i, i + TENCENT_BATCH_SIZE));
+  await Promise.all(chunks.map(async (chunk) => {
+    try {
+      const query = chunk.map(toTencentSymbol).join(",");
+      const response = await fetcher(`https://qt.gtimg.cn/q=${query}`, { headers: { "user-agent": YAHOO_UA } });
+      if (!response.ok) return;
+      const text = decodeQuoteBuffer(await response.arrayBuffer());
+      for (const [symbol, quote] of parseTencentQuotes(text)) merged.set(symbol, quote);
+    } catch { /* partial failures leave remaining symbols intact */ }
+  }));
+  return merged;
+}
+async function enrichMarketCaps(rows, fetcher = fetch) {
+  if (!rows.length) return { rows, enriched: false };
+  const quotes = await fetchTencentQuotes(rows.map((r) => r.symbol), fetcher);
+  if (!quotes.size) return { rows, enriched: false };
+  let hits = 0;
+  const next = rows.map((row) => {
+    const capB = quotes.get(row.symbol)?.market_cap_b;
+    if (capB != null && capB > 0) {
+      hits += 1;
+      return { ...row, market_cap_b: capB };
+    }
+    return row;
+  });
+  return { rows: next, enriched: hits > 0 };
+}
+function extractCookieHeader(response) {
+  const cookies = typeof response.headers.getSetCookie === "function"
+    ? response.headers.getSetCookie()
+    : [response.headers.get("set-cookie")].filter(Boolean);
+  return cookies.map((c) => c.split(";")[0]).filter(Boolean).join("; ");
+}
+async function getYahooSession(force = false) {
+  if (!force && yahooSession.crumb && yahooSession.expiresAt > Date.now()) return yahooSession;
+  const cookieRes = await fetch("https://fc.yahoo.com", { headers: { "user-agent": YAHOO_UA } });
+  const cookie = extractCookieHeader(cookieRes);
+  if (!cookie) throw new Error("Yahoo session cookie missing");
+  const crumbRes = await fetch("https://query1.finance.yahoo.com/v1/test/getcrumb", { headers: { "user-agent": YAHOO_UA, cookie } });
+  const crumb = crumbRes.ok ? (await crumbRes.text()).trim() : "";
+  if (!crumb) throw new Error(`Yahoo crumb HTTP ${crumbRes.status}`);
+  yahooSession = { cookie, crumb, expiresAt: Date.now() + 10 * 60 * 1000 };
+  return yahooSession;
+}
+async function fetchYahooQuoteSummary(symbol, modules) {
+  for (const force of [false, true]) {
+    const { cookie, crumb } = await getYahooSession(force);
+    const endpoint = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(symbol)}?modules=${encodeURIComponent(modules)}&crumb=${encodeURIComponent(crumb)}`;
+    const response = await fetch(endpoint, { headers: { "user-agent": YAHOO_UA, cookie } });
+    if (response.status === 401 && !force) continue;
+    const body = await response.json();
+    const result = body?.quoteSummary?.result?.[0];
+    if (!response.ok || !result) throw new Error(body?.quoteSummary?.error?.description || `HTTP ${response.status}`);
+    return result;
+  }
+  throw new Error("Yahoo quoteSummary unauthorized");
+}
+
+// Cached constituent list shared by the stocks, quote and rank routes. v2 enriches live
+// market_cap_b via Tencent batch quotes so non-TOP100 index members have real market caps.
 async function constituents(env, id) {
-  if (id === "top100") return (await indexConstituents(id)).rows;
-  const key = `constituents:${id}`;
+  const key = `constituents:v2:${id}`;
   const hit = await cached(env, key);
   if (hit?.length) return hit;
-  const { rows, live } = await indexConstituents(id);
-  await putCache(env, key, rows, live ? 6 * 3600 : 600);
+  const { rows: rawRows, live } = await indexConstituents(id);
+  const { rows, enriched } = await enrichMarketCaps(rawRows);
+  await putCache(env, key, rows, live && enriched ? 6 * 3600 : 600);
   return rows;
 }
 
@@ -183,7 +291,7 @@ async function stocksRoute(url, env) {
 }
 
 async function quoteRoute(symbol, env) {
-  const key = `quote:${symbol}`;
+  const key = `quote:v2:${symbol}`;
   const hit = await cached(env, key);
   if (hit) return json(hit);
   const top = TOP100_BY_SYMBOL.get(symbol);
@@ -191,14 +299,16 @@ async function quoteRoute(symbol, env) {
     || (await constituents(env, "ndx100")).some((item) => item.symbol === symbol);
   if (!known) return error(`未知代码: ${symbol}`, 404);
   let result = { ticker: symbol, symbol, marketCap: top ? Number(top[2]) : 0 };
-  try {
-    const response = await fetch(`https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(symbol)}?modules=price`, { headers: { "user-agent": "Mozilla/5.0 Top100Dashboard/1.0" } });
-    if (response.ok) {
-      const data = await response.json();
-      const cap = data?.quoteSummary?.result?.[0]?.price?.marketCap?.raw;
+  const tencentQuote = (await fetchTencentQuotes([symbol])).get(symbol);
+  if (tencentQuote?.market_cap_b != null) {
+    result.marketCap = tencentQuote.market_cap_b;
+  } else {
+    try {
+      const yahoo = await fetchYahooQuoteSummary(symbol, "price");
+      const cap = yahoo?.price?.marketCap?.raw;
       if (Number.isFinite(cap)) result.marketCap = cap / 1e9;
-    }
-  } catch { /* bundled market cap remains a fallback */ }
+    } catch { /* bundled market cap remains a fallback */ }
+  }
   await putCache(env, key, result, 900);
   return json(result);
 }
@@ -271,30 +381,61 @@ function withProfile(data) {
 }
 
 async function fundamentalsRoute(symbol) {
-  // Yahoo's public quoteSummary endpoint is not a supported fundamentals API.
-  // Return a clear response until a stable licensed provider is configured.
-  try {
-    const response = await fetch(`https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(symbol)}?modules=price,summaryDetail,defaultKeyStatistics,financialData,assetProfile`, { headers: { "user-agent": "Mozilla/5.0 Top100Dashboard/1.0" } });
-    const body = await response.json();
-    const result = body?.quoteSummary?.result?.[0];
-    if (!response.ok || !result) throw new Error(body?.quoteSummary?.error?.description || `HTTP ${response.status}`);
-    const value = (obj, key) => Number.isFinite(obj?.[key]?.raw) ? obj[key].raw : null;
-    const metrics = {
-      market_cap: value(result.price, "marketCap"), trailing_pe: value(result.summaryDetail, "trailingPE"),
-      forward_pe: value(result.summaryDetail, "forwardPE"), price_to_book: value(result.defaultKeyStatistics, "priceToBook"),
-      trailing_eps: value(result.defaultKeyStatistics, "trailingEps"), forward_eps: value(result.defaultKeyStatistics, "forwardEps"),
-      dividend_yield_pct: value(result.summaryDetail, "dividendYield") == null ? null : value(result.summaryDetail, "dividendYield") * 100,
-      dividend_rate: value(result.summaryDetail, "dividendRate"),
-      payout_ratio_pct: value(result.summaryDetail, "payoutRatio") == null ? null : value(result.summaryDetail, "payoutRatio") * 100,
-      beta: value(result.defaultKeyStatistics, "beta"), fifty_two_week_high: value(result.summaryDetail, "fiftyTwoWeekHigh"),
-      fifty_two_week_low: value(result.summaryDetail, "fiftyTwoWeekLow"),
-    };
-    return { ticker: symbol, name: result.price?.longName || result.price?.shortName || symbol, business_summary: result.assetProfile?.longBusinessSummary || null, sector: result.assetProfile?.sector || null, industry: result.assetProfile?.industry || null, currency: result.price?.currency || "USD", metrics, annual: [], dividends: [], updated_at: Math.floor(Date.now() / 1000) };
-  } catch (e) {
+  const [tencentRes, yahooRes] = await Promise.allSettled([
+    fetchTencentQuotes([symbol]),
+    fetchYahooQuoteSummary(symbol, "price,summaryDetail,defaultKeyStatistics,financialData,assetProfile"),
+  ]);
+  const tq = tencentRes.status === "fulfilled" ? tencentRes.value.get(symbol) || null : null;
+  const yr = yahooRes.status === "fulfilled" ? yahooRes.value : null;
+  const yahooErr = yahooRes.status === "rejected" ? yahooRes.reason?.message : null;
+  if (!tq && !yr) {
+    const top = TOP100_BY_SYMBOL.get(symbol);
+    const fallbackCap = top ? Number(top[2]) * 1e9 : null;
     // No placeholder text: a null summary lets the page hide the section instead of
     // showing a sentence that says nothing.
-    return { ticker: symbol, name: companyName(symbol), business_summary: null, sector: null, industry: null, currency: "USD", metrics: {}, annual: [], dividends: [], source_error: `基本面数据源不可用：${e.message}` };
+    return {
+      ticker: symbol,
+      name: companyName(symbol),
+      business_summary: null,
+      sector: null,
+      industry: null,
+      currency: "USD",
+      metrics: fallbackCap ? { market_cap: fallbackCap } : {},
+      annual: [],
+      dividends: [],
+      source_error: `基本面数据源不可用：${yahooErr || "无可用数据"}`,
+    };
   }
+  const value = (obj, key) => Number.isFinite(obj?.[key]?.raw) ? obj[key].raw : null;
+  const pick = (yahooVal, tencentVal) => (yahooVal != null ? yahooVal : tencentVal ?? null);
+  const yahooDivYield = value(yr?.summaryDetail, "dividendYield");
+  const yahooPayout = value(yr?.summaryDetail, "payoutRatio");
+  const metrics = {
+    market_cap: pick(value(yr?.price, "marketCap"), tq?.market_cap),
+    trailing_pe: pick(value(yr?.summaryDetail, "trailingPE"), tq?.trailing_pe),
+    forward_pe: value(yr?.summaryDetail, "forwardPE"),
+    price_to_book: pick(value(yr?.defaultKeyStatistics, "priceToBook"), tq?.price_to_book),
+    trailing_eps: pick(value(yr?.defaultKeyStatistics, "trailingEps"), tq?.trailing_eps),
+    forward_eps: value(yr?.defaultKeyStatistics, "forwardEps"),
+    dividend_yield_pct: pick(yahooDivYield == null ? null : yahooDivYield * 100, tq?.dividend_yield_pct),
+    dividend_rate: value(yr?.summaryDetail, "dividendRate"),
+    payout_ratio_pct: yahooPayout == null ? null : yahooPayout * 100,
+    beta: value(yr?.defaultKeyStatistics, "beta"),
+    fifty_two_week_high: pick(value(yr?.summaryDetail, "fiftyTwoWeekHigh"), tq?.fifty_two_week_high),
+    fifty_two_week_low: pick(value(yr?.summaryDetail, "fiftyTwoWeekLow"), tq?.fifty_two_week_low),
+  };
+  return {
+    ticker: symbol,
+    name: yr?.price?.longName || yr?.price?.shortName || tq?.name || companyName(symbol),
+    business_summary: yr?.assetProfile?.longBusinessSummary || null,
+    sector: yr?.assetProfile?.sector || null,
+    industry: yr?.assetProfile?.industry || null,
+    currency: yr?.price?.currency || tq?.currency || "USD",
+    metrics,
+    annual: [],
+    dividends: [],
+    updated_at: Math.floor(Date.now() / 1000),
+  };
 }
 
 async function logoRoute(symbol) {
@@ -323,8 +464,9 @@ async function api(request, env) {
     if (kind === "quote") return quoteRoute(symbol, env);
     if (kind === "logo") return logoRoute(symbol);
     if (kind === "fundamentals") {
-      // v2: entries cached under the old key carry a placeholder business_summary.
-      const key = `fundamentals:v2:${symbol}`;
+      // v3: merges Tencent live quotes with crumb-authenticated Yahoo quoteSummary so
+      // market_cap and core valuation metrics work without stale 401 cache entries.
+      const key = `fundamentals:v3:${symbol}`;
       const force = url.searchParams.get("refresh") === "true";
       const hit = force ? null : await cached(env, key);
       if (hit) return json(withProfile(hit));
@@ -368,6 +510,7 @@ async function api(request, env) {
   return error("Not found", 404);
 }
 
+export { parseTencentQuotes, toTencentSymbol, fromTencentSymbol, fetchTencentQuotes, enrichMarketCaps };
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);

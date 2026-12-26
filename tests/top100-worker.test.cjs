@@ -1,0 +1,158 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+function createMockDb() {
+  const store = new Map();
+  return {
+    store,
+    prepare(sql) {
+      let args = [];
+      return {
+        bind(...params) {
+          args = params;
+          return this;
+        },
+        async first() {
+          if (sql.includes('SELECT payload FROM cache')) {
+            const [key, now] = args;
+            const entry = store.get(key);
+            return entry && entry.expiresAt > now ? { payload: entry.payload } : null;
+          }
+          return null;
+        },
+        async run() {
+          if (sql.includes('INSERT INTO cache')) {
+            const [key, payload, expiresAt] = args;
+            store.set(key, { payload, expiresAt });
+          }
+          return { success: true };
+        },
+      };
+    },
+  };
+}
+
+function buildTencentLine(sym, enName, price, pe, capYi, eps, h52, l52, pb, divYield) {
+  const parts = Array(73).fill('');
+  parts[0] = '200';
+  parts[1] = sym;
+  parts[2] = `${sym}.OQ`;
+  parts[3] = String(price);
+  parts[35] = 'USD';
+  parts[39] = String(pe);
+  parts[45] = String(capYi);
+  parts[46] = enName;
+  parts[47] = String(eps);
+  parts[48] = String(h52);
+  parts[49] = String(l52);
+  parts[51] = String(pb);
+  parts[52] = String(divYield);
+  return `v_us${sym}="${parts.join('~')}";`;
+}
+
+test('toTencentSymbol/fromTencentSymbol convert share-class dashes and dots', async () => {
+  const { toTencentSymbol, fromTencentSymbol } = await import('../server/top100/worker.js');
+  assert.equal(toTencentSymbol('BRK-B'), 'usBRK.B');
+  assert.equal(toTencentSymbol('lrcx'), 'usLRCX');
+  assert.equal(fromTencentSymbol('BRK.B'), 'BRK-B');
+  assert.equal(fromTencentSymbol('goog'), 'GOOG');
+});
+
+test('parseTencentQuotes parses market caps, metrics, share classes, and ignores missing matches', async () => {
+  const { parseTencentQuotes } = await import('../server/top100/worker.js');
+  const text = [
+    buildTencentLine('LRCX', 'Lam Research Corporation', 179.05, 26.68, 2236.64068, 6.71, 437.32, 169.98, 16.08, 0.66),
+    buildTencentLine('BRK.B', 'Berkshire Hathaway Inc.', 587.84, 16.45, 12488.77386, 35.73, 596.92, 464.01, 1.64, ''),
+    'v_pv_none_match="1";',
+  ].join('\n');
+  const map = parseTencentQuotes(text);
+  assert.equal(map.size, 2);
+  const lrcx = map.get('LRCX');
+  assert.equal(lrcx.name, 'Lam Research Corporation');
+  assert.equal(lrcx.market_cap_b, 223.66);
+  assert.equal(lrcx.market_cap, 223664068000);
+  assert.equal(lrcx.trailing_pe, 26.68);
+  assert.equal(lrcx.price_to_book, 16.08);
+  assert.equal(lrcx.dividend_yield_pct, 0.66);
+  const brk = map.get('BRK-B');
+  assert.equal(brk.market_cap_b, 1248.88);
+  assert.equal(brk.dividend_yield_pct, null);
+});
+
+test('fundamentals, quote, and stocks routes return live market cap from Tencent even when Yahoo fails with 401', async () => {
+  const mod = await import('../server/top100/worker.js');
+  const worker = mod.default;
+  const origFetch = globalThis.fetch;
+  const db = createMockDb();
+  const samplePayload = [
+    buildTencentLine('LRCX', 'Lam Research Corporation', 179.05, 26.68, 2236.64068, 6.71, 437.32, 169.98, 16.08, 0.66),
+    buildTencentLine('INTC', 'Intel Corporation', 57.07, -24.39, 3033.27050, -2.34, 142.35, 35.82, 2.64, ''),
+    buildTencentLine('GOOG', 'Alphabet Inc.', 289.20, 15.10, 35554.24800, 19.15, 403.66, 255.83, 5.39, 0.30),
+  ].join('\n');
+
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.startsWith('https://qt.gtimg.cn/q=')) {
+      return new Response(samplePayload, { status: 200, headers: { 'content-type': 'text/plain; charset=gbk' } });
+    }
+    if (target.includes('slickcharts.com/nasdaq100')) {
+      const html = [
+        '<table><tr><th>#</th><th>Company</th><th>Symbol</th><th>Weight</th></tr>',
+        '<tr><td>1</td><td>Alphabet Inc.</td><td>GOOG</td><td>5.20%</td></tr>',
+        '<tr><td>2</td><td>Intel Corporation</td><td>INTC</td><td>1.10%</td></tr>',
+        '<tr><td>3</td><td>Lam Research</td><td>LRCX</td><td>0.85%</td></tr>',
+        '</table>',
+      ].join('');
+      return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    if (target.includes('fc.yahoo.com')) {
+      return new Response('', { status: 404, headers: { 'set-cookie': 'A1=test; Path=/' } });
+    }
+    if (target.includes('getcrumb')) {
+      return new Response('crumb-test', { status: 200 });
+    }
+    if (target.includes('quoteSummary')) {
+      return new Response(JSON.stringify({ finance: { error: { description: 'Invalid Crumb' } } }), { status: 401 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  try {
+    const stocksRes = await worker.fetch(new Request('https://example.com/api/stocks?index=ndx100'), { DB: db });
+    assert.equal(stocksRes.status, 200);
+    const stocks = await stocksRes.json();
+    assert.equal(stocks.length, 3);
+    assert.equal(stocks.find(s => s.symbol === 'GOOG').market_cap_b, 3555.42);
+    assert.equal(stocks.find(s => s.symbol === 'INTC').market_cap_b, 303.33);
+    assert.equal(stocks.find(s => s.symbol === 'LRCX').market_cap_b, 223.66);
+    assert.equal(stocks.find(s => s.symbol === 'LRCX').weight_pct, 0.85);
+    assert.ok(db.store.has('constituents:v2:ndx100'));
+
+    const fundRes = await worker.fetch(new Request('https://example.com/api/fundamentals/LRCX'), { DB: db });
+    assert.equal(fundRes.status, 200);
+    const fund = await fundRes.json();
+    assert.equal(fund.source_error, undefined);
+    assert.equal(fund.metrics.market_cap, 223664068000);
+    assert.equal(fund.metrics.trailing_pe, 26.68);
+    assert.equal(fund.metrics.price_to_book, 16.08);
+    assert.equal(fund.metrics.dividend_yield_pct, 0.66);
+    assert.ok(db.store.has('fundamentals:v3:LRCX'));
+
+    const quoteRes = await worker.fetch(new Request('https://example.com/api/quote/LRCX'), { DB: db });
+    assert.equal(quoteRes.status, 200);
+    const quote = await quoteRes.json();
+    assert.equal(quote.marketCap, 223.66);
+    assert.ok(db.store.has('quote:v2:LRCX'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('enrichMarketCaps leaves original rows intact when Tencent request fails', async () => {
+  const { enrichMarketCaps } = await import('../server/top100/worker.js');
+  const rows = [{ rank: 1, symbol: 'AAPL', name: 'Apple', market_cap_b: 3350 }];
+  const failingFetch = async () => { throw new Error('network error'); };
+  const result = await enrichMarketCaps(rows, failingFetch);
+  assert.equal(result.enriched, false);
+  assert.deepEqual(result.rows, rows);
+});

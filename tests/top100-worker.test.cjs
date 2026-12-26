@@ -156,3 +156,56 @@ test('enrichMarketCaps leaves original rows intact when Tencent request fails', 
   assert.equal(result.enriched, false);
   assert.deepEqual(result.rows, rows);
 });
+
+test('bundled Chinese profiles cover newly added SP500/NDX100 tickers and suppress English industry', async () => {
+  const mod = await import('../server/top100/worker.js');
+  const { PROFILES } = await import('../server/top100/profiles.js');
+  const worker = mod.default;
+  const origFetch = globalThis.fetch;
+  const db = createMockDb();
+  for (const sym of ['ANT', 'MDLN', 'LNG', 'ROIV', 'SN', 'RKT']) {
+    assert.ok(PROFILES[sym], `missing Chinese profile for ${sym}`);
+    assert.match(PROFILES[sym][0], /[\u4e00-\u9fff]/);
+    assert.match(PROFILES[sym][1], /[\u4e00-\u9fff]/);
+  }
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes('slickcharts.com/sp500')) {
+      const html = [
+        '<table><tr><th>#</th><th>Company</th><th>Symbol</th><th>Weight</th></tr>',
+        '<tr><td>1</td><td>Cheniere Energy</td><td>LNG</td><td>0.12%</td></tr>',
+        '<tr><td>2</td><td>Bad Row</td><td>5.79</td><td>1.00%</td></tr>',
+        '</table>',
+      ].join('');
+      return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    if (target.startsWith('https://qt.gtimg.cn/q=')) {
+      return new Response(buildTencentLine('LNG', 'Cheniere Energy, Inc.', 220, 12.3, 490.5, 17.8, 250, 180, 4.1, 0.9), { status: 200 });
+    }
+    if (target.includes('fc.yahoo.com')) {
+      return new Response('', { status: 404, headers: { 'set-cookie': 'A1=test; Path=/' } });
+    }
+    if (target.includes('getcrumb')) return new Response('crumb-test', { status: 200 });
+    if (target.includes('quoteSummary')) {
+      return new Response(JSON.stringify({
+        quoteSummary: {
+          result: [{
+            price: { marketCap: { raw: 49050000000 }, currency: 'USD', longName: 'Cheniere Energy, Inc.' },
+            assetProfile: { sector: 'Energy', industry: 'Oil & Gas Midstream', longBusinessSummary: 'English summary.' },
+          }],
+        },
+      }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  try {
+    const spRows = await (await worker.fetch(new Request('https://example.com/api/stocks?index=sp500'), { DB: db })).json();
+    assert.deepEqual(spRows.map(r => r.symbol), ['LNG']);
+    const fund = await (await worker.fetch(new Request('https://example.com/api/fundamentals/LNG'), { DB: db })).json();
+    assert.equal(fund.sector, '液化天然气基础设施');
+    assert.equal(fund.industry, null);
+    assert.match(fund.business_summary, /Cheniere Energy.*液化天然气/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

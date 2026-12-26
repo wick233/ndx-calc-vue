@@ -97,7 +97,7 @@ async function indexConstituents(id) {
       const html = await response.text();
       const rows = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)].slice(1).map((match) => {
         const cells = [...match[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1].replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").trim());
-        if (cells.length < 4 || !/^[A-Z0-9.-]+$/.test(cells[2])) return null;
+        if (cells.length < 4 || !/^[A-Z][A-Z0-9.-]*$/.test(cells[2])) return null;
         // Yahoo and the bundled lists write share classes with a dash (BRK-B), not a dot.
         const symbol = cells[2].replace(/\./g, "-");
         const parsedWeight = Number.parseFloat(cells[3].replace(/[^0-9.-]/g, ""));
@@ -377,7 +377,7 @@ async function compareRoute(url, env) {
 function withProfile(data) {
   const profile = PROFILES[data.ticker];
   if (!profile) return data;
-  return { ...data, sector: profile[0], business_summary: profile[1] };
+  return { ...data, sector: profile[0], industry: null, business_summary: profile[1] };
 }
 
 async function fundamentalsRoute(symbol) {

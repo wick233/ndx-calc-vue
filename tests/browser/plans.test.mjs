@@ -956,3 +956,92 @@ test('Top100 ndx100 shows index weights instead of dashes and backfills live mar
   await page.locator('.top100-metrics').getByText('$112B').waitFor();
   assert.equal(await page.locator('.top100-stock .top100-size').nth(1).textContent(), '$112B');
 }));
+
+test('Top100 rank view updates movers on range changes without race cancellation and handles 5y cleanly', () => withPage(async ({ page, origin, requests, mockApi }) => {
+  const rankByRange = {
+    '1d': [
+      { symbol: 'AAPL', name: 'Apple', chg_pct: 1.5, price: 203, date: '2026-12-24' },
+      { symbol: 'NVDA', name: 'NVIDIA', chg_pct: -2.4, price: 117, date: '2026-12-24' },
+    ],
+    '1mo': [
+      { symbol: 'AAPL', name: 'Apple', chg_pct: 2.5, price: 205 },
+      { symbol: 'NVDA', name: 'NVIDIA', chg_pct: -1.2, price: 118 },
+    ],
+    '3mo': [
+      { symbol: 'AAPL', name: 'Apple', chg_pct: -4.1, price: 192 },
+      { symbol: 'NVDA', name: 'NVIDIA', chg_pct: 18.6, price: 142 },
+    ],
+    '1y': [
+      { symbol: 'AAPL', name: 'Apple', chg_pct: 25.0, price: 250 },
+      { symbol: 'NVDA', name: 'NVIDIA', chg_pct: 82.3, price: 218 },
+    ],
+  };
+  mockApi(route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/top100/indices') return route.fulfill({ json: [{ id: 'top100', name: '市值 Top100' }] });
+    if (url.pathname === '/api/top100/stocks') {
+      return route.fulfill({ json: [
+        { rank: 1, symbol: 'AAPL', name: 'Apple', market_cap_b: 3350, sector: '科技' },
+        { rank: 2, symbol: 'NVDA', name: 'NVIDIA', market_cap_b: 3200, sector: '半导体' },
+      ] });
+    }
+    if (url.pathname === '/api/top100/rank') {
+      const range = url.searchParams.get('range');
+      if (!(range in rankByRange)) return route.fulfill({ status: 400, json: { detail: 'unsupported range' } });
+      return route.fulfill({ json: rankByRange[range] });
+    }
+    if (url.pathname.startsWith('/api/top100/stock/')) {
+      const range = url.searchParams.get('range');
+      const endClose = range === '3mo' ? 192 : range === '5y' ? 300 : 205;
+      return route.fulfill({ json: { bars: [['2026-01-02', 200, 200], ['2026-12-01', endClose, endClose]] } });
+    }
+    if (url.pathname.startsWith('/api/top100/fundamentals/')) {
+      return route.fulfill({ json: { ticker: 'AAPL', name: 'Apple Inc.', sector: '科技' } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`${origin}/top100`);
+  await page.getByRole('heading', { name: 'Apple Inc.' }).waitFor();
+
+  // Switching range in chart mode must update selectedStock.chg_pct (not get cancelled by loadDetail)
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '3月' }).click();
+  await page.locator('.top100-metrics').getByText('-4.10%').waitFor();
+
+  // Switch to 涨跌榜 and change ranges
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '涨跌榜' }).click();
+  const moverGrid = page.locator('.top100-mover-grid');
+  const gainers = moverGrid.locator('div').first();
+  const losers = moverGrid.locator('div').nth(1);
+  await gainers.getByText('+18.60%').waitFor();
+  assert.equal(await gainers.locator('button').first().innerText(), 'NVDA\n+18.60%');
+
+  const stockRequestsBefore = requests.filter(r => r.path.startsWith('/api/top100/stock/')).length;
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '当日' }).click();
+  await gainers.getByText('+1.50%').waitFor();
+  await losers.getByText('-2.40%').waitFor();
+  await page.getByText(/最近交易日（2026-12-24）涨跌表现，逢周末或节假日自动取最近一个交易日/).waitFor();
+  assert.equal(requests.filter(r => r.path.startsWith('/api/top100/stock/')).length, stockRequestsBefore);
+
+  // Switching back to 个股走势 from 当日 must fall back to 1月 cleanly (no 1d request to /stock/)
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '个股走势' }).click();
+  await page.locator('.top100-metrics').getByText('+2.50%').waitFor();
+  assert.equal(requests.some(r => r.path.includes('/stock/') && r.path.includes('range=1d')), false);
+
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '涨跌榜' }).click();
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '1年' }).click();
+  await gainers.getByText('+82.30%').waitFor();
+  await losers.getByText('+25.00%').waitFor();
+
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '5年' }).click();
+  await page.getByRole('alert').filter({ hasText: '涨跌榜仅支持当日、近5日、1月、3月、6月、1年区间' }).waitFor();
+  assert.equal(requests.some(r => r.path.includes('/rank?') && r.path.includes('range=5y')), false);
+
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '个股走势' }).click();
+  await page.locator('.top100-metrics').getByText('+50.00%').waitFor();
+
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '涨跌榜' }).click();
+  await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '1月' }).click();
+  await gainers.getByText('+2.50%').waitFor();
+  await losers.getByText('-1.20%').waitFor();
+}));

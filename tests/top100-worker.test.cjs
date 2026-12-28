@@ -209,3 +209,73 @@ test('bundled Chinese profiles cover newly added SP500/NDX100 tickers and suppre
     globalThis.fetch = origFetch;
   }
 });
+
+test('rank route 1d uses Tencent batch quotes and falls back to Yahoo daily bars', async () => {
+  const mod = await import('../server/top100/worker.js');
+  const worker = mod.default;
+  const origFetch = globalThis.fetch;
+  const db = createMockDb();
+
+  const buildDailyLine = (sym, enName, price, prevClose, dateStr, chg, chgPct) => {
+    const parts = Array(73).fill('');
+    parts[0] = '200';
+    parts[1] = sym;
+    parts[2] = `${sym}.OQ`;
+    parts[3] = String(price);
+    parts[4] = String(prevClose);
+    parts[30] = dateStr;
+    parts[31] = String(chg);
+    parts[32] = String(chgPct);
+    parts[35] = 'USD';
+    parts[45] = '1000';
+    parts[46] = enName;
+    return `v_us${sym}="${parts.join('~')}";`;
+  };
+
+  let tencentCalls = 0;
+  let yahooCalls = [];
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes('slickcharts.com/nasdaq100')) {
+      return new Response([
+        '<table><tr><th>#</th><th>Company</th><th>Symbol</th><th>Weight</th></tr>',
+        '<tr><td>1</td><td>Apple Inc.</td><td>AAPL</td><td>8.00%</td></tr>',
+        '<tr><td>2</td><td>Microsoft Corp.</td><td>MSFT</td><td>7.00%</td></tr>',
+        '</table>',
+      ].join(''), { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    if (target.startsWith('https://qt.gtimg.cn/q=')) {
+      tencentCalls += 1;
+      // Only return AAPL; MSFT should fall back to Yahoo chart bars
+      return new Response(buildDailyLine('AAPL', 'Apple Inc.', 204, 200, '2026-12-24 13:00:00', 4, 2), { status: 200 });
+    }
+    if (target.includes('query1.finance.yahoo.com/v8/finance/chart/MSFT')) {
+      yahooCalls.push(target);
+      return new Response(JSON.stringify({
+        chart: {
+          result: [{
+            meta: {},
+            timestamp: [Date.parse('2026-12-23T21:00:00Z') / 1000, Date.parse('2026-12-24T18:00:00Z') / 1000],
+            indicators: { quote: [{ open: [400, 410], high: [405, 412], low: [398, 405], close: [400, 408], volume: [1, 1] }] },
+          }],
+        },
+      }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  try {
+    const res = await worker.fetch(new Request('https://example.com/api/rank?index=ndx100&range=1d'), { DB: db });
+    assert.equal(res.status, 200);
+    const rows = await res.json();
+    assert.equal(rows.length, 2);
+    const aapl = rows.find(r => r.symbol === 'AAPL');
+    const msft = rows.find(r => r.symbol === 'MSFT');
+    assert.deepEqual(aapl, { symbol: 'AAPL', name: 'Apple Inc.', price: 204, prev_close: 200, chg_pct: 2, date: '2026-12-24', start_date: null });
+    assert.deepEqual(msft, { symbol: 'MSFT', name: 'Microsoft Corp.', price: 408, prev_close: 400, chg_pct: 2, date: '2026-12-24', start_date: '2026-12-23' });
+    assert.ok(tencentCalls >= 1);
+    assert.equal(yahooCalls.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

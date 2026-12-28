@@ -138,10 +138,21 @@ function parseTencentQuotes(text) {
     if (parts.length < 46) continue;
     const capYi = parseFinite(parts[45]);
     const price = parseFinite(parts[3]);
+    const prevClose = parseFinite(parts[4]);
+    const rawDate = parts[30]?.trim().slice(0, 10) || "";
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
+    const rawChgPct = parseFinite(parts[32]);
+    const computedChgPct = (price != null && price > 0 && prevClose != null && prevClose > 0)
+      ? Number(((price - prevClose) / prevClose * 100).toFixed(2))
+      : null;
     map.set(symbol, {
       symbol,
       name: parts[46]?.trim() || null,
       price: price != null && price > 0 ? price : null,
+      prev_close: prevClose != null && prevClose > 0 ? prevClose : null,
+      change: parseFinite(parts[31]),
+      chg_pct: rawChgPct != null ? rawChgPct : computedChgPct,
+      date,
       currency: parts[35]?.trim() || "USD",
       trailing_pe: parseFinite(parts[39]),
       market_cap: capYi != null && capYi > 0 ? capYi * 1e8 : null,
@@ -326,9 +337,18 @@ async function rankRoute(url, env) {
   const hit = await cached(env, key);
   if (hit) return json(hit);
   const members = await constituents(env, index);
+  const tencentQuotes = (!win && range === "1d")
+    ? await fetchTencentQuotes(members.map((m) => m.symbol))
+    : new Map();
   const rows = await Promise.all(members.map(async ({ symbol, name: listedName }) => {
     // The constituent list carries the real company name; companyName() only knows bundled symbols.
     const name = listedName || companyName(symbol);
+    if (!win && range === "1d") {
+      const tq = tencentQuotes.get(symbol);
+      if (tq && tq.price != null && tq.chg_pct != null) {
+        return { symbol, name, price: tq.price, prev_close: tq.prev_close, chg_pct: tq.chg_pct, date: tq.date, start_date: null };
+      }
+    }
     try {
       const { bars, prevClose } = win ? await windowBars(env, symbol, "1d", win)
         : { bars: (await getBars(env, symbol, "1d", range === "1d" ? "1mo" : range)).bars, prevClose: null };

@@ -42,6 +42,16 @@ const comparison = ref(null);
 const loading = ref(false);
 const error = ref('');
 const requestId = ref(0);
+const rankRequestId = ref(0);
+const rankLoading = ref(false);
+const rankError = ref('');
+const supportedRankRanges = new Set(['1d', '1wk', '1mo', '3mo', '6mo', '1y']);
+const baseRangeOptions = [['1wk', '近5日'], ['1mo', '1月'], ['3mo', '3月'], ['6mo', '6月'], ['1y', '1年'], ['5y', '5年']];
+const rangeOptions = computed(() => (mode.value === 'rank' ? [['1d', '当日'], ...baseRangeOptions] : baseRangeOptions));
+const rankLatestDate = computed(() => {
+  const dates = rankRows.value.map(row => row.date).filter(Boolean).sort();
+  return dates.at(-1) || '';
+});
 const compareSelected = ref(new Set());
 const watchlist = ref(loadWatchlist());
 const cloudSyncEnabled = ref(loadCloudSyncOptIn());
@@ -100,14 +110,17 @@ async function loadIndices() {
 
 async function loadStocks() {
   const id = ++requestId.value;
+  rankRequestId.value += 1;
   loading.value = true;
   error.value = '';
+  rankRows.value = [];
+  rankError.value = '';
   try {
     const rows = await api(`/stocks?index=${encodeURIComponent(index.value)}`);
     if (id !== requestId.value) return;
     stocks.value = rows;
     if (!selected.value || !rows.some(row => row.symbol === selected.value)) selected.value = rows[0]?.symbol || '';
-    await loadRank(id);
+    await loadRank();
     if (id === requestId.value && selected.value) await loadDetail(selected.value);
   } catch (cause) {
     if (id === requestId.value) error.value = `公司列表加载失败：${cause.message}`;
@@ -116,15 +129,31 @@ async function loadStocks() {
   }
 }
 
-async function loadRank(id = requestId.value) {
+async function loadRank() {
+  const id = ++rankRequestId.value;
+  const currentIndex = index.value;
+  const currentRange = range.value;
+  if (!supportedRankRanges.has(currentRange)) {
+    rankLoading.value = false;
+    rankRows.value = [];
+    rankError.value = '涨跌榜仅支持当日、近5日、1月、3月、6月、1年区间。';
+    stocks.value = stocks.value.map(stock => ({ ...stock, chg_pct: null, price: null }));
+    return;
+  }
+  rankLoading.value = true;
+  rankError.value = '';
   try {
-    const rows = await api(`/rank?index=${encodeURIComponent(index.value)}&range=${range.value}`);
-    if (id !== requestId.value) return;
+    const rows = await api(`/rank?index=${encodeURIComponent(currentIndex)}&range=${encodeURIComponent(currentRange)}`);
+    if (id !== rankRequestId.value) return;
     rankRows.value = rows;
     const bySymbol = new Map(rows.map(row => [row.symbol, row]));
     stocks.value = stocks.value.map(stock => ({ ...stock, ...(bySymbol.get(stock.symbol) || {}) }));
-  } catch {
+  } catch (cause) {
+    if (id !== rankRequestId.value) return;
     rankRows.value = [];
+    rankError.value = `涨跌榜加载失败：${cause.message}`;
+  } finally {
+    if (id === rankRequestId.value) rankLoading.value = false;
   }
 }
 
@@ -137,8 +166,9 @@ async function loadDetail(symbol = selected.value) {
   profile.value = null;
   bars.value = [];
   try {
+    const requestRange = range.value === '1d' ? '1wk' : range.value;
     const [history, fundamentals] = await Promise.all([
-      api(`/stock/${encodeURIComponent(symbol)}?range=${range.value}&interval=1d`),
+      api(`/stock/${encodeURIComponent(symbol)}?range=${requestRange}&interval=1d`),
       api(`/fundamentals/${encodeURIComponent(symbol)}`),
     ]);
     if (id !== requestId.value) return;
@@ -163,7 +193,8 @@ async function loadComparison() {
   loading.value = true;
   error.value = '';
   try {
-    comparison.value = await api(`/compare?symbols=${encodeURIComponent(compareSymbols.value.join(','))}&range=${range.value}`);
+    const requestRange = range.value === '1d' ? '1wk' : range.value;
+    comparison.value = await api(`/compare?symbols=${encodeURIComponent(compareSymbols.value.join(','))}&range=${requestRange}`);
   } catch (cause) {
     error.value = `对比数据加载失败：${cause.message}`;
   } finally {
@@ -275,7 +306,7 @@ function changeRange(value) {
   range.value = value;
   loadRank();
   if (mode.value === 'compare') loadComparison();
-  else loadDetail();
+  else if (mode.value === 'chart') loadDetail();
 }
 function selectStock(symbol) {
   if (mode.value === 'compare') {
@@ -287,6 +318,10 @@ function selectStock(symbol) {
 }
 function useMode(value) {
   mode.value = value;
+  if (value !== 'rank' && range.value === '1d') {
+    range.value = '1mo';
+    loadRank();
+  }
   if (value === 'compare') loadComparison();
   else if (value === 'chart') loadDetail();
 }
@@ -379,7 +414,7 @@ onMounted(async () => {
         <div v-if="error" class="top100-error" role="alert">{{ error }}</div>
         <div class="top100-toolbar" role="group" aria-label="视图和时间范围">
           <div><button class="btn" :aria-pressed="mode === 'chart'" type="button" @click="useMode('chart')">个股走势</button><button class="btn" :aria-pressed="mode === 'compare'" type="button" @click="useMode('compare')">多股对比</button><button class="btn" :aria-pressed="mode === 'rank'" type="button" @click="useMode('rank')">涨跌榜</button></div>
-          <div><button v-for="item in [['1wk','近5日'],['1mo','1月'],['3mo','3月'],['6mo','6月'],['1y','1年'],['5y','5年']]" :key="item[0]" class="btn" :aria-pressed="range === item[0]" type="button" @click="changeRange(item[0])">{{ item[1] }}</button></div>
+          <div><button v-for="item in rangeOptions" :key="item[0]" class="btn" :aria-pressed="range === item[0]" type="button" @click="changeRange(item[0])">{{ item[1] }}</button></div>
         </div>
 
         <template v-if="mode === 'chart'">
@@ -449,7 +484,16 @@ onMounted(async () => {
         </template>
 
         <template v-else>
-          <section class="top100-card"><h2>涨跌榜</h2><p class="top100-muted">{{ range }} 区间表现，数据来自当前指数成分。</p><div class="top100-mover-grid"><div><h3>市场领涨</h3><button v-for="row in rankRows.filter(row => row.chg_pct != null).sort((a, b) => b.chg_pct - a.chg_pct).slice(0, 10)" :key="`g-${row.symbol}`" type="button" @click="selectStock(row.symbol)"><span>{{ row.symbol }}</span><b class="positive">{{ formatPercent(row.chg_pct) }}</b></button></div><div><h3>市场领跌</h3><button v-for="row in rankRows.filter(row => row.chg_pct != null).sort((a, b) => a.chg_pct - b.chg_pct).slice(0, 10)" :key="`l-${row.symbol}`" type="button" @click="selectStock(row.symbol)"><span>{{ row.symbol }}</span><b class="negative">{{ formatPercent(row.chg_pct) }}</b></button></div></div></section>
+          <section class="top100-card">
+            <h2>涨跌榜</h2>
+            <p class="top100-muted">
+              <template v-if="range === '1d'">{{ rankLatestDate ? `最近交易日（${rankLatestDate}）` : '最近交易日' }}涨跌表现，逢周末或节假日自动取最近一个交易日。</template>
+              <template v-else>{{ range }} 区间表现，数据来自当前指数成分。</template>
+            </p>
+            <p v-if="rankLoading" class="top100-muted" role="status">涨跌榜加载中…</p>
+            <p v-else-if="rankError" class="top100-muted" role="alert">{{ rankError }}</p>
+            <div v-else class="top100-mover-grid"><div><h3>市场领涨</h3><button v-for="row in rankRows.filter(row => row.chg_pct != null).sort((a, b) => b.chg_pct - a.chg_pct).slice(0, 10)" :key="`g-${row.symbol}`" type="button" @click="selectStock(row.symbol)"><span>{{ row.symbol }}</span><b class="positive">{{ formatPercent(row.chg_pct) }}</b></button></div><div><h3>市场领跌</h3><button v-for="row in rankRows.filter(row => row.chg_pct != null).sort((a, b) => a.chg_pct - b.chg_pct).slice(0, 10)" :key="`l-${row.symbol}`" type="button" @click="selectStock(row.symbol)"><span>{{ row.symbol }}</span><b class="negative">{{ formatPercent(row.chg_pct) }}</b></button></div></div>
+          </section>
         </template>
       </section>
     </div>

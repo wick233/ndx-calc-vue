@@ -68,3 +68,20 @@ test('CSV and JSON round-trip UTF-8, embedded quotes, formula-like text and loca
   assert.throws(() => parseBackup(JSON.stringify({ backup, calculator: { ...calculator, stages: [{}] } })));
   assert.throws(() => parseBackup('symbol,amount\nQQQ,100'));
 });
+
+test('snapshots survive both file formats; matching baselines merge months without overwriting', async () => {
+  const { parseBackup,serializeBackup,planSnapshotRestore } = await import('../src/core/backup-file.js');
+  const { backup } = await fixture().call();
+  const base={start:'2025-01-10',initial:20,monthly:10,annualPct:5};
+  const jan={day:base.start,value:20,source:'月末快照'};
+  const local={...base,observations:[jan]};
+  const extra={day:'2025-03-10',value:70,source:'交易所行情'};
+  const imported={...base,observations:[{...jan,value:99},extra]};
+  for(const format of ['json','csv']){
+    const parsed=parseBackup(serializeBackup({backup,calculator:null,snapshots:imported},format));
+    assert.deepEqual(parsed.snapshots,imported);
+    assert.deepEqual(planSnapshotRestore(local,parsed.snapshots).next.observations,[jan,extra]);
+  }
+  assert.equal(planSnapshotRestore({...local,monthly:11},imported).conflict,true);
+  assert.throws(()=>serializeBackup({backup,calculator:null,snapshots:{...local,observations:[extra]}},'json'));
+});

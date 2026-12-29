@@ -65,7 +65,7 @@ const chart = computed(() => {
 <template>
   <section id="goal-track" class="goal-panel" aria-labelledby="track-title">
     <h2 id="track-title">实际持仓 vs 计划资产</h2>
-    <p class="sub">手动记录本月持仓估值，仅存本浏览器，不跨设备同步。同月再次记录会替换当月实际值。仅含已确认份额，不含待确认款、卖出现金或模拟加仓。</p>
+    <p class="sub">手动记录本月持仓估值，仅存本浏览器，不自动同步；换设备可从「我的定投 → 个人完整备份」导出、恢复。同月再次记录会替换当月实际值。仅含已确认份额，不含待确认款、卖出现金或模拟加仓。</p>
     <p v-if="complete" class="sub">{{ source }}。如需更新行情，请先刷新页面。</p>
     <p v-else class="sub">正在同步或缺少完整持仓报价，暂不能记录；缺价不计作零。</p>
     <button type="button" class="btn" :disabled="!complete || !!error" @click="save()">记录本月持仓</button>

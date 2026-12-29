@@ -29,14 +29,17 @@ test('mobile backup: download, cancel, confirm, preserve local settings on repla
     await page.goto(origin + '/plans');
     const state = { f: { lump: '900' }, s: { save: true }, stages: [] };
     await page.evaluate(s => localStorage.setItem('qd_calc_state_v1', JSON.stringify(s)), state);
+    const snap = {start:'2025-01-01',initial:500,monthly:20,annualPct:4,observations:[{day:'2025-01-01',value:500,source:'快照隐私测试'}]};
+    await page.evaluate(s=>localStorage.setItem('qd_goal_observations_v1',JSON.stringify(s)),snap);
     const download = page.waitForEvent('download');
     await Promise.all([download, page.getByRole('button', { name: '下载完整 CSV' }).click()]);
     const file = await (await download).path();
     db = fixture();
-    await page.evaluate(() => localStorage.removeItem('qd_calc_state_v1'));
+    await page.evaluate(() => {localStorage.removeItem('qd_calc_state_v1');localStorage.removeItem('qd_goal_observations_v1');});
     const upload = page.getByLabel('选择完整备份');
     await upload.setInputFiles(file);
     await page.getByText('打卡：新增 201，跳过 0').waitFor();
+    await page.getByText(/持仓快照：新增 1 个月/).waitFor();
     await page.getByRole('button', { name: '取消恢复' }).click();
     assert.equal((await db.call()).backup.plans.length, 0);
     assert.equal(await page.evaluate(() => localStorage.getItem('qd_calc_state_v1')), null);
@@ -51,7 +54,8 @@ test('mobile backup: download, cancel, confirm, preserve local settings on repla
     await page.getByRole('button', { name: '确认追加恢复' }).click();
     await page.getByText(/恢复完成/).first().waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('qd_calc_state_v1')), 'existing');
-    assert.ok(requests.every(body => !body.includes('lump')));
+    assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('qd_goal_observations_v1'))),snap);
+    assert.ok(requests.every(body => !body.includes('lump') && !body.includes('快照隐私测试')));
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

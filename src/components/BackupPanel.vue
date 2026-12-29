@@ -1,6 +1,6 @@
 <script setup>
 import { ref, shallowRef } from 'vue';
-import { calculatorKey, parseBackup, serializeBackup } from '../core/backup-file.js';
+import { calculatorKey, snapshotKey, planSnapshotRestore, parseBackup, serializeBackup } from '../core/backup-file.js';
 
 const emit = defineEmits(['restored']);
 const labels = { plans: '计划', executions: '打卡', watchlist: '自选', goal: '退休目标' };
@@ -34,7 +34,8 @@ function download(format) {
   run(async () => {
     const { backup } = await request();
     const calculator = JSON.parse(localStorage.getItem(calculatorKey));
-    const text = serializeBackup({ backup, calculator }, format);
+    const snapshots = JSON.parse(localStorage.getItem(snapshotKey));
+    const text = serializeBackup({ backup, calculator, snapshots }, format);
     const type = format === 'csv' ? 'text/csv' : 'application/json';
     const blob = new Blob([text], { type: type + ';charset=utf-8' });
     const link = document.createElement('a');
@@ -42,7 +43,7 @@ function download(format) {
     link.download = `qd-backup-${backup.exportedAt}.${format}`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-    message.value = `已生成备份，${calculator ? '包含' : '没有'}本机计算器存档。`;
+    message.value = `已生成备份，${calculator ? '包含' : '没有'}本机计算器存档；持仓快照 ${snapshots?.observations.length || 0} 个月。`;
     if (blob.size > 8 * 1024 * 1024) message.value += '文件超过 8 MiB，请尝试 JSON；超限文件暂不支持恢复。';
   }, '导出失败，请检查网络和本机计算器存档。');
 }
@@ -54,15 +55,17 @@ function selectFile(event) {
   if (!file) return;
   run(async () => {
     if (file.size > 8 * 1024 * 1024) { error.value = '文件超过 8 MiB。'; return; }
-    const { backup, calculator } = parseBackup(await file.text());
+    const { backup, calculator, snapshots } = parseBackup(await file.text());
+    const original = localStorage.getItem(snapshotKey);
+    const snapshotPlan = planSnapshotRestore(snapshots ? JSON.parse(original) : null, snapshots);
     const restoreLocal = !!calculator && localStorage.getItem(calculatorKey) === null;
     const result = await request('/preview', { backup });
-    preview.value = { ...result, backup, calculator, restoreLocal };
+    preview.value = { ...result, backup, calculator, restoreLocal, snapshotPlan, original };
   }, '无法预览，请使用未修改的完整 JSON 或 CSV 备份。');
 }
 
 function confirm() {
-  const { backup, token, calculator, restoreLocal } = preview.value;
+  const { backup, token, calculator, restoreLocal, snapshotPlan, original } = preview.value;
   preview.value = null;
   run(async () => {
     await request('/confirm', { backup, token });
@@ -75,6 +78,13 @@ function confirm() {
         } else message.value += '已有本机存档，已跳过。';
       } catch { error.value = '云端已提交，但本机计算器存档写入失败，可重新导入。'; }
     }
+    if (snapshotPlan.add) {
+      try {
+        if (localStorage.getItem(snapshotKey) !== original) throw new Error();
+        localStorage.setItem(snapshotKey, JSON.stringify(snapshotPlan.next));
+        message.value += `已补回 ${snapshotPlan.add} 个月的持仓快照。`;
+      } catch { error.value = '云端已提交；本机快照已变化或不可写，请重新预览。'; }
+    }
     emit('restored');
   }, '未能确认恢复结果，请重新选择文件预览。');
 }
@@ -83,7 +93,7 @@ function confirm() {
 <template>
   <section class="plans-panel" aria-labelledby="backup-title" :aria-busy="busy">
     <h2 id="backup-title">个人完整备份</h2>
-    <p class="sub">计划、全部打卡、自选、退休目标和本机已保存的计算器参数（参数不上传）。备份未加密，请妥善保管。</p>
+    <p class="sub">计划、全部打卡、自选、退休目标和本机已保存的计算器参数、实际持仓快照及其计划基线（这两项只在本机处理，不上传）。备份未加密，请妥善保管。</p>
     <div class="plans-row">
       <button v-for="format in ['json','csv']" :key="format" class="btn" type="button" :disabled="busy" @click="download(format)">下载完整 {{ format.toUpperCase() }}</button>
     </div>
@@ -94,6 +104,7 @@ function confirm() {
       <h3>恢复预览</h3>
       <ul>
         <li v-for="(label,key) in labels" :key="key">{{ label }}：新增 {{ preview.add[key] }}，跳过 {{ preview.skip[key] }}</li>
+        <li>持仓快照：新增 {{ preview.snapshotPlan.add }} 个月，跳过 {{ preview.snapshotPlan.skip }} 个月。{{ preview.snapshotPlan.conflict ? '基线不同，不合并。' : '已有月份保留。' }}</li>
         <li>本机计算器：{{ preview.restoreLocal ? '新增' : preview.calculator ? '已有存档，跳过' : '无存档' }}</li>
       </ul>
       <div class="plans-row">

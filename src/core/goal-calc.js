@@ -11,6 +11,7 @@ export const DEFAULT_GOAL = Object.freeze({
   targetYears: 10,
   manualCapital: 0,
   manualMonthlyContribution: 4000,
+  extraCapital: 0,
 });
 
 const NDX_SYMBOLS = new Set([
@@ -44,6 +45,7 @@ export function normalizeGoalConfig(raw = null) {
     targetYears: Math.round(clampNumber(src.targetYears, 1, 40, DEFAULT_GOAL.targetYears)),
     manualCapital: Math.round(clampNumber(src.manualCapital, 0, 1e9, DEFAULT_GOAL.manualCapital) * 100) / 100,
     manualMonthlyContribution: Math.round(clampNumber(src.manualMonthlyContribution, 0, 1e7, DEFAULT_GOAL.manualMonthlyContribution) * 100) / 100,
+    extraCapital: Math.round(clampNumber(src.extraCapital, 0, 1e9, DEFAULT_GOAL.extraCapital) * 100) / 100,
   };
 }
 

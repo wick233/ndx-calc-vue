@@ -86,7 +86,12 @@ const activeMonthlyBudgetCny = computed(() => {
 const hasLivePortfolio = computed(() => authState.value === 'authenticated' && (portfolioDashboard.value.totalMarketValueCny > 0 || activeMonthlyBudgetCny.value > 0));
 const usingLiveData = computed(() => authState.value === 'authenticated' && !useManualMode.value && hasLivePortfolio.value);
 
-const effectiveCapitalCny = computed(() => (usingLiveData.value ? portfolioDashboard.value.totalMarketValueCny : goal.value.manualCapital));
+const extraCapitalNum = computed(() => {
+  const n = Number(goal.value.extraCapital);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+});
+const baseCapitalCny = computed(() => (usingLiveData.value ? portfolioDashboard.value.totalMarketValueCny : (Number(goal.value.manualCapital) || 0)));
+const effectiveCapitalCny = computed(() => Math.max(0, baseCapitalCny.value + extraCapitalNum.value));
 const effectiveMonthlyCny = computed(() => (usingLiveData.value ? activeMonthlyBudgetCny.value : goal.value.manualMonthlyContribution));
 
 const goalSummary = computed(() => computeGoalSummary({
@@ -211,6 +216,9 @@ function setPresetSwr(val) {
 }
 function setPresetMix(ndx, spx) {
   goal.value = normalizeGoalConfig({ ...goal.value, ndxWeightPct: ndx, spxWeightPct: spx });
+}
+function setPresetExtraCapital(val) {
+  goal.value = normalizeGoalConfig({ ...goal.value, extraCapital: val });
 }
 function onNdxWeightInput(event) {
   const ndx = Math.max(0, Math.min(100, Math.round(Number(event.target.value) || 0)));
@@ -438,9 +446,12 @@ onMounted(() => {
           <span class="sub">按 {{ goal.swrPct }}% 提取率 ÷ 12 折算</span>
         </div>
         <div class="goal-kpi">
-          <small>{{ usingLiveData ? '实盘估算总资产' : '当前投入本金' }}</small>
+          <small>{{ usingLiveData ? (extraCapitalNum > 0 ? '测算总资产（含额外本金）' : '实盘估算总资产') : (extraCapitalNum > 0 ? '测算总资产（含额外本金）' : '当前投入本金') }}</small>
           <strong>{{ formatWan(goalSummary.currentCapitalCny) }}</strong>
-          <span class="sub">{{ goalSummary.reached ? '已覆盖目标资产' : `本金还差 ${formatWan(goalSummary.capitalGap)}` }}</span>
+          <span class="sub">
+            <template v-if="extraCapitalNum > 0">{{ usingLiveData ? '实盘' : '本金' }} {{ formatWan(baseCapitalCny) }} + 额外 {{ formatWan(extraCapitalNum) }} · </template>
+            {{ goalSummary.reached ? '已覆盖目标资产' : `本金还差 ${formatWan(goalSummary.capitalGap)}` }}
+          </span>
         </div>
         <div class="goal-kpi">
           <small>预计达标时间</small>
@@ -583,6 +594,17 @@ onMounted(() => {
               <label for="goal-contribution">每月定投金额（元）</label>
               <input id="goal-contribution" v-model.number="goal.manualMonthlyContribution" type="number" min="0" max="10000000" step="100" />
             </div>
+          </div>
+
+          <div class="goal-field">
+            <label for="goal-extra-capital">额外本金 / 计划加仓（元）</label>
+            <input id="goal-extra-capital" v-model.number="goal.extraCapital" type="number" min="0" max="1000000000" step="1000" />
+            <div class="goal-chips">
+              <button v-for="v in [0, 30000, 50000, 100000]" :key="v" type="button" class="btn" :aria-pressed="extraCapitalNum === v" @click="setPresetExtraCapital(v)">
+                {{ v === 0 ? '不加仓' : `+${v / 10000}万` }}
+              </button>
+            </div>
+            <p class="sub">可用于叠加未录入打卡的场外本金，或试算一次性/分批加仓后的达标时间（不影响实盘收益统计）。</p>
           </div>
 
           <div class="goal-field">

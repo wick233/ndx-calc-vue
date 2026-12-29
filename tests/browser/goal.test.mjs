@@ -125,11 +125,16 @@ test('goal page links live holdings when logged in and syncs goal settings to D1
   await page.getByText('实盘收益 vs 目标对照').waitFor();
   await page.getByText(/纳指 100 当前低配/).waitFor();
   await page.getByRole('img', { name: '月度盈亏柱状图' }).waitFor();
+  // Live value: 20000*1.2 + 60000*1.1 = 24000 + 66000 = 90000 (¥9.00 万)
+  await page.getByRole('button', { name: '+5万' }).click();
+  await page.getByText('测算总资产（含额外本金）').waitFor();
+  await page.getByText(/实盘 ¥9\.00 万 \+ 额外 ¥5\.00 万/).waitFor();
   await page.getByRole('button', { name: '¥5,000' }).click();
   await page.getByRole('button', { name: '立即同步云端' }).click();
   await page.getByText('目标配置已保存并同步至云端。').waitFor();
   const putReq = requests.find(r => r.method === 'PUT' && r.path === '/api/plans/goal');
   assert.ok(putReq);
   assert.equal(putReq.body.targetMonthlyIncome, 5000);
+  assert.equal(putReq.body.extraCapital, 50000);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 }));

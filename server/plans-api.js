@@ -229,6 +229,7 @@ export async function handlePlans(request, env, deps = {}) {
             targetYears: row.target_years,
             manualCapital: row.manual_capital ?? 0,
             manualMonthlyContribution: row.manual_monthly_contribution ?? 4000,
+            extraCapital: row.extra_capital ?? 0,
             updatedAt: row.updated_at,
           },
         });
@@ -258,6 +259,7 @@ export async function handlePlans(request, env, deps = {}) {
         const targetYears = Math.round(numIn('targetYears', 1, 40, '目标年限'));
         const manualCapital = body?.manualCapital === undefined ? 0 : Math.round(numIn('manualCapital', 0, 1e9, '当前本金') * 100) / 100;
         const manualMonthlyContribution = body?.manualMonthlyContribution === undefined ? 4000 : Math.round(numIn('manualMonthlyContribution', 0, 1e7, '每月定投金额') * 100) / 100;
+        const extraCapital = body?.extraCapital === undefined ? 0 : Math.round(numIn('extraCapital', 0, 1e9, '额外本金 / 计划加仓') * 100) / 100;
         goal = {
           targetMonthlyIncome,
           swrPct,
@@ -269,6 +271,7 @@ export async function handlePlans(request, env, deps = {}) {
           targetYears,
           manualCapital,
           manualMonthlyContribution,
+          extraCapital,
           updatedAt: now,
         };
       } catch (e) {
@@ -278,8 +281,8 @@ export async function handlePlans(request, env, deps = {}) {
         await db.prepare(
           `INSERT INTO goal_settings (
             id, target_monthly_income, swr_pct, expected_annual_return_pct, fee_pct, inflation_pct,
-            ndx_weight_pct, spx_weight_pct, target_years, manual_capital, manual_monthly_contribution, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ndx_weight_pct, spx_weight_pct, target_years, manual_capital, manual_monthly_contribution, extra_capital, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             target_monthly_income = excluded.target_monthly_income,
             swr_pct = excluded.swr_pct,
@@ -291,6 +294,7 @@ export async function handlePlans(request, env, deps = {}) {
             target_years = excluded.target_years,
             manual_capital = excluded.manual_capital,
             manual_monthly_contribution = excluded.manual_monthly_contribution,
+            extra_capital = excluded.extra_capital,
             updated_at = excluded.updated_at`,
         ).bind(
           'default',
@@ -304,9 +308,48 @@ export async function handlePlans(request, env, deps = {}) {
           goal.targetYears,
           goal.manualCapital,
           goal.manualMonthlyContribution,
+          goal.extraCapital,
           goal.updatedAt,
         ).run();
-      } catch {
+      } catch (cause) {
+        if (/extra_capital/i.test(String(cause?.message || ''))) {
+          try {
+            await db.prepare(
+              `INSERT INTO goal_settings (
+                id, target_monthly_income, swr_pct, expected_annual_return_pct, fee_pct, inflation_pct,
+                ndx_weight_pct, spx_weight_pct, target_years, manual_capital, manual_monthly_contribution, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                target_monthly_income = excluded.target_monthly_income,
+                swr_pct = excluded.swr_pct,
+                expected_annual_return_pct = excluded.expected_annual_return_pct,
+                fee_pct = excluded.fee_pct,
+                inflation_pct = excluded.inflation_pct,
+                ndx_weight_pct = excluded.ndx_weight_pct,
+                spx_weight_pct = excluded.spx_weight_pct,
+                target_years = excluded.target_years,
+                manual_capital = excluded.manual_capital,
+                manual_monthly_contribution = excluded.manual_monthly_contribution,
+                updated_at = excluded.updated_at`,
+            ).bind(
+              'default',
+              goal.targetMonthlyIncome,
+              goal.swrPct,
+              goal.expectedAnnualReturnPct,
+              goal.feePct,
+              goal.inflationPct,
+              goal.ndxWeightPct,
+              goal.spxWeightPct,
+              goal.targetYears,
+              goal.manualCapital,
+              goal.manualMonthlyContribution,
+              goal.updatedAt,
+            ).run();
+            return reply({ goal, extraCapitalSynced: false });
+          } catch {
+            return error('目标配置表尚未初始化，请先应用最新数据库迁移', 503);
+          }
+        }
         return error('目标配置表尚未初始化，请先应用最新数据库迁移', 503);
       }
       return reply({ goal });

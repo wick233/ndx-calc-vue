@@ -4,12 +4,15 @@ const { DatabaseSync } = require('node:sqlite');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 
-function createGoalDb(withMigration = true) {
+function createGoalDb(withMigration = true, withExtraCapital = withMigration) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0001_plans.sql'), 'utf8'));
   sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0003_plan_executions.sql'), 'utf8'));
   if (withMigration) {
     sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0010_goal_settings.sql'), 'utf8'));
+  }
+  if (withExtraCapital) {
+    sqlite.exec(readFileSync(resolve(__dirname, '../migrations/0011_goal_extra_capital.sql'), 'utf8'));
   }
   return {
     prepare(sql) {
@@ -174,15 +177,26 @@ test('Goal API syncs to D1, validates input, requires auth, and degrades gracefu
     targetYears: 12,
     manualCapital: 80000,
     manualMonthlyContribution: 4500,
+    extraCapital: 50000,
   };
   const putRes = await handlePlans(req('/api/plans/goal', 'PUT', payload), migEnv, deps);
   assert.equal(putRes.status, 200);
   const putData = await putRes.json();
   assert.equal(putData.goal.targetMonthlyIncome, 3000);
   assert.equal(putData.goal.inflationPct, 2);
+  assert.equal(putData.goal.extraCapital, 50000);
   assert.equal(putData.goal.updatedAt, now);
 
   const readBack = await (await handlePlans(req('/api/plans/goal'), migEnv, deps)).json();
   assert.equal(readBack.migrated, true);
   assert.deepEqual(readBack.goal, putData.goal);
+
+  // Older DB with 0010 but without 0011 still saves cleanly
+  const v1Env = { ...env, PLANS_DB: createGoalDb(true, false) };
+  const v1Put = await handlePlans(req('/api/plans/goal', 'PUT', payload), v1Env, deps);
+  assert.equal(v1Put.status, 200);
+  const v1Data = await v1Put.json();
+  assert.equal(v1Data.extraCapitalSynced, false);
+  const v1Get = await (await handlePlans(req('/api/plans/goal'), v1Env, deps)).json();
+  assert.equal(v1Get.goal.extraCapital, 0);
 });

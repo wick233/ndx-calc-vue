@@ -131,7 +131,7 @@ npx wrangler whoami
 使用 GitHub OAuth 登录即可跳过 Cloudflare Zero Trust 的开通流程。
 
 1. 在 GitHub 的 [OAuth Apps](https://github.com/settings/developers) 页面新建 OAuth App。以 `https://q.131133.xyz` 为例，Homepage URL 填该地址，Authorization callback URL 填 `https://q.131133.xyz/api/plans/callback`。也可以使用项目的 `pages.dev` 域名，确保这两个地址和 `PLANS_ORIGIN` 使用同一个正式域名。GitHub OAuth App 无需开启 Device Flow，也不用申请个人访问令牌。
-2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`，Location 可选 **Automatic**。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID。该本地文件已被 Git 忽略。在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`，确认 `0001_plans.sql` 至 `0009_plan_portfolio.sql` 都已应用（依次对应计划表、登录会话、打卡记录、单价/份额、Top100 云端自选表、国内基金待补录净值日、卖出方向与回撤加仓配置、推送附带涨跌开关、单条组合计划配置）。已有数据库升级时也需执行该命令应用新增迁移。
+2. 在 Cloudflare 创建 D1 数据库 `ndx-calc-plans`，Location 可选 **Automatic**。复制 `wrangler.plans.example.jsonc` 到 `wrangler.plans.local.jsonc`，填入实际数据库 ID。该本地文件已被 Git 忽略。在仓库根目录执行 `npx wrangler d1 migrations apply ndx-calc-plans --remote --config wrangler.plans.local.jsonc`，确认 `0001_plans.sql` 至 `0011_goal_extra_capital.sql` 都已应用（依次对应计划表、登录会话、打卡记录、单价/份额、Top100 云端自选表、国内基金待补录净值日、卖出方向与回撤加仓配置、推送附带涨跌开关、单条组合计划配置、退休目标配置表、额外本金/计划加仓字段）。已有数据库升级时也需执行该命令应用新增迁移。
 3. 在 Pages 项目 **Settings → Production → Bindings** 添加 D1 database，绑定名为 `PLANS_DB`，数据库选 `ndx-calc-plans`。在同一个 **Production** 环境的 **Variables and Secrets** 添加 `PLANS_ORIGIN`（例如 `https://q.131133.xyz`，不带 `/plans`）、`GITHUB_CLIENT_ID`、`GITHUB_ALLOWED_USER_ID`（如 `wick233` 的 `137083610`，只填数字），以及类型为 **Secret** 的 `GITHUB_CLIENT_SECRET`。保存后在 **Deployments** 对最新的 **Production / main** 部署选择 **Retry deployment**，等新部署成功。建议将 Functions 配置为 fail closed。
 4. 用未登录窗口打开正式域名的 `/api/plans`，预期返回 HTTP `401` 和「请先登录」。再访问 `/plans`，点击「用 GitHub 登录」，确认指定账号可以访问计划，其他账号和预览域名无法读取数据。退出会撤销当前会话，未主动退出的会话七天后失效。
 
@@ -169,6 +169,15 @@ npx wrangler whoami
 
 提醒采用北京时间，支持每月、每周和每个交易日；一个月没有指定日期时取该月末，遇周末或美股休市日自动顺延。到点推送默认附带标的最新交易日（或净值日）涨跌幅与参考价/净值（附具体日期避免时区/净值滞后歧义；单轮 Cron 按代码去重缓存，拉取异常时自动降级为常规文案不阻塞发送），如不希望受日常波动干扰可在计划表单取消勾选「推送附带最新交易日涨跌（含日期）」。提醒时间不等同于美国开盘时间。通知只提醒手动买入，不连接券商。定时重试可能在推送已被接收但服务器没收到确认时重复发送；支持通知 ID 的 Bark 版本可以合并同一次提醒。不要把 Bark Key 或 Webhook URL 放进 Vue 环境变量、Git 或聊天。
 
+## 退休目标与收益追踪
+
+访问 `/goal` 可以单独查看收益进度以及距离退休目标（如「每月收益达到 ¥3,000」）的差距，支持未登录本地测算与登录后关联实盘多端同步：
+
+- **双模式运行**：未登录时自动进入「本地测算模式」，可手动填当前本金与月定投，配置保存在本机 `localStorage`；登录「我的定投」后自动拉取 `/api/plans` 的实盘持仓、最新行情与启用计划的等效月投，并通过 `GET/PUT /api/plans/goal` 与 `PLANS_DB` 的 `goal_settings` 表多端同步（迁移 `0010_goal_settings.sql` 与 `0011_goal_extra_capital.sql`；未迁移时自动降级本地保存）。
+- **核心口径与进度**：按「目标总资产 = 目标每月收益 × 12 ÷ 安全提取率（SWR，默认 4%）」反算目标本金（例如 ¥3,000/月 @ 4% → ¥90 万），同时展示**可持续月收益**（`当前总资产 × 提取率 ÷ 12`）、距目标月收益/本金差额、按当前定投的**预计达标时间**、期望年限内达标所需月定投以及资产增长与目标本金线图表。
+- **额外本金 / 计划加仓**：无论是否登录都支持填写「额外本金 / 计划加仓（元）」（含 `+3万 / +5万 / +10万` 快捷预设），用于叠加场外已有本金或试算近期一次性/分批加仓后的达标时间，**不影响实盘收益统计与配比偏离**。
+- **实盘收益与纳指/标普配比**：登录后额外展示当月估算盈亏、历史月均盈亏、累计总盈亏、实盘年化（XIRR）、近 12 个月盈亏柱状图（叠加目标虚线），以及纳指 100 / 标普 500 实际占比与目标配比偏离和再平衡提示。
+
 ## 公开行情
 
 访问 `/market` 可以查看纳指/标普指数整体走势以及搜索常见标的公开行情：
@@ -187,7 +196,7 @@ npx wrangler whoami
 
 ## Top100 公司行情
 
-访问 `/top100` 查看 Top100、标普 500、纳指 100 公司列表、个股历史走势、涨跌榜、多股对比、自选股和公司简介（支持 `?index=sp500|ndx100` 直达对应指数成分，并可一键跳转 `/market?index=...` 查看指数整体图表）。Top100 API 使用独立 `/api/top100/*` 前缀，和 `/api/plans/*` 分离。顶部可在计算器、行情搜索、频率对比和定投提醒间切换。
+访问 `/top100` 查看 Top100、标普 500、纳指 100 公司列表、个股历史走势、涨跌榜、多股对比、自选股和公司简介（支持 `?index=sp500|ndx100` 直达对应指数成分，并可一键跳转 `/market?index=...` 查看指数整体图表）。涨跌榜支持 `当日 / 近5日 / 1月 / 3月 / 6月 / 1年` 区间切换，其中「当日」（`1d`）优先调用腾讯批量美股行情并在缺失时回退到 Yahoo 日线，逢周末或美股节假日自动取最近一个交易日数据并展示具体交易日期。Top100 API 使用独立 `/api/top100/*` 前缀，和 `/api/plans/*` 分离。顶部可在计算器、定投提醒、退休目标、行情搜索和频率对比间切换。
 
 个股详情基于所选区间日线展示区间表现、市值、区间最高/最低价、距区间高点回撤、区间最大回撤与年化波动率，并支持一键跳转「测该股定投频率」（`/qqq-frequency?symbol=XXX`）或「设为定投提醒」（`/plans?symbol=XXX`）。个股走势图的纵轴显示美元收盘价，横轴根据屏幕宽度显示多个交易日刻度，支持鼠标、触屏和键盘查看读数。多股对比使用同一条百分比纵轴，标出 0% 参考线，以各股在所选区间内的首个可用收盘价为基准，并在图表下方列出各股区间涨跌、距高点回撤、最大回撤与年化波动率对照表。
 

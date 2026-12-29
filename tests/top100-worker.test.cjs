@@ -122,6 +122,8 @@ test('fundamentals, quote, and stocks routes return live market cap from Tencent
     assert.equal(stocksRes.status, 200);
     const stocks = await stocksRes.json();
     assert.equal(stocks.length, 3);
+    assert.equal(stocks[0].constituentSource, 'slickcharts');
+    assert.equal(stocks[0].capSource, 'tencent');
     assert.equal(stocks.find(s => s.symbol === 'GOOG').market_cap_b, 3555.42);
     assert.equal(stocks.find(s => s.symbol === 'INTC').market_cap_b, 303.33);
     assert.equal(stocks.find(s => s.symbol === 'LRCX').market_cap_b, 223.66);
@@ -145,6 +147,18 @@ test('fundamentals, quote, and stocks routes return live market cap from Tencent
     assert.ok(db.store.has('quote:v2:LRCX'));
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test('bundled Top100 is intentional; index fallback survives cache without an invented date', async t => {
+  const { default: worker } = await import('../server/top100/worker.js');
+  t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 503 }));
+  const DB = createMockDb();
+  for (const index of ['top100', 'sp500', 'sp500']) {
+    const [row] = await (await worker.fetch(new Request(`https://example.com/api/stocks?index=${index}`), { DB })).json();
+    assert.equal(row.constituentSource, 'bundled');
+    assert.equal(row.constituentFallback, index !== 'top100');
+    assert.equal(row.date, undefined);
   }
 });
 
@@ -273,6 +287,8 @@ test('rank route 1d uses Tencent batch quotes and falls back to Yahoo daily bars
     const msft = rows.find(r => r.symbol === 'MSFT');
     assert.deepEqual(aapl, { symbol: 'AAPL', name: 'Apple Inc.', price: 204, prev_close: 200, chg_pct: 2, date: '2026-12-24', start_date: null });
     assert.deepEqual(msft, { symbol: 'MSFT', name: 'Microsoft Corp.', price: 408, prev_close: 400, chg_pct: 2, date: '2026-12-24', start_date: '2026-12-23' });
+    const enriched = await (await worker.fetch(new Request(`https://example.com/api/rank?index=ndx100&range=1d&includeMeta=1`), { DB: db })).json();
+    assert.deepEqual(enriched.map(row => [row.rankSource, row.rankFallback]), [['tencent', false], ['yahoo', true]]);
     assert.ok(tencentCalls >= 1);
     assert.equal(yahooCalls.length, 1);
   } finally {

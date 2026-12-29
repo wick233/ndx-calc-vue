@@ -192,7 +192,7 @@ async function enrichMarketCaps(rows, fetcher = fetch) {
     const capB = quotes.get(row.symbol)?.market_cap_b;
     if (capB != null && capB > 0) {
       hits += 1;
-      return { ...row, market_cap_b: capB };
+      return { ...row, market_cap_b: capB, capSource: "tencent", capDate: quotes.get(row.symbol).date };
     }
     return row;
   });
@@ -234,9 +234,14 @@ async function fetchYahooQuoteSummary(symbol, modules) {
 async function constituents(env, id) {
   const key = `constituents:v2:${id}`;
   const hit = await cached(env, key);
-  if (hit?.length) return hit;
+  if (hit?.[0]?.constituentSource) return hit;
   const { rows: rawRows, live } = await indexConstituents(id);
-  const { rows, enriched } = await enrichMarketCaps(rawRows);
+  const { rows, enriched } = await enrichMarketCaps(rawRows.map(row => ({
+    ...row,
+    constituentSource: id === "top100" || !live ? "bundled" : "slickcharts",
+    constituentFallback: !live,
+    capSource: row.market_cap_b == null ? null : "bundled",
+  })));
   await putCache(env, key, rows, live && enriched ? 6 * 3600 : 600);
   return rows;
 }
@@ -324,6 +329,12 @@ async function quoteRoute(symbol, env) {
   return json(result);
 }
 
+// Keep the legacy array and exact row shape unless the caller requests provenance.
+function rankResponse(url, rows) {
+  if (url.searchParams.get("includeMeta") === "1") return json(rows);
+  return json(rows.map(({ rankSource, rankFallback, ...row }) => row));
+}
+
 async function rankRoute(url, env) {
   const index = (url.searchParams.get("index") || "top100").toLowerCase();
   if (!INDICES[index]) return error(`未知指数: ${index}`, 400);
@@ -335,7 +346,7 @@ async function rankRoute(url, env) {
   if (!win && !["1d", "1wk", "1mo", "3mo", "6mo", "1y"].includes(range)) return error("range 需为 1d、1wk、1mo、3mo、6mo 或 1y");
   const key = win ? `rank:${index}:${win.start}:${win.end}` : `rank:${index}:${range}`;
   const hit = await cached(env, key);
-  if (hit) return json(hit);
+  if (hit?.[0] && "rankSource" in hit[0]) return rankResponse(url, hit);
   const members = await constituents(env, index);
   const tencentQuotes = (!win && range === "1d")
     ? await fetchTencentQuotes(members.map((m) => m.symbol))
@@ -346,7 +357,7 @@ async function rankRoute(url, env) {
     if (!win && range === "1d") {
       const tq = tencentQuotes.get(symbol);
       if (tq && tq.price != null && tq.chg_pct != null) {
-        return { symbol, name, price: tq.price, prev_close: tq.prev_close, chg_pct: tq.chg_pct, date: tq.date, start_date: null };
+        return { rankSource: "tencent", rankFallback: false, symbol, name, price: tq.price, prev_close: tq.prev_close, chg_pct: tq.chg_pct, date: tq.date, start_date: null };
       }
     }
     try {
@@ -357,12 +368,12 @@ async function rankRoute(url, env) {
       // Baseline: the close before a custom window, the previous bar for 1d, else the first bar.
       const base = win ? { close: prevClose ?? bars[0].close, date: bars[0].date } : range === "1d" ? bars.at(-2) : bars[0];
       const change = Number(((last.close - base.close) / base.close * 100).toFixed(2));
-      return { symbol, name, price: last.close, prev_close: base.close, chg_pct: change, date: last.date, start_date: base.date };
-    } catch { return { symbol, name, price: null, prev_close: null, chg_pct: null, date: null, start_date: null }; }
+      return { rankSource: "yahoo", rankFallback: !win && range === "1d", symbol, name, price: last.close, prev_close: base.close, chg_pct: change, date: last.date, start_date: base.date };
+    } catch { return { rankSource: null, rankFallback: null, symbol, name, price: null, prev_close: null, chg_pct: null, date: null, start_date: null }; }
   }));
   // A finished custom window does not change, so it can be kept longer than a live ranking.
   await putCache(env, key, rows, win && rows.some((row) => row.chg_pct != null) ? 300 : 60);
-  return json(rows);
+  return rankResponse(url, rows);
 }
 
 async function compareRoute(url, env) {
@@ -420,6 +431,7 @@ async function fundamentalsRoute(symbol) {
       sector: null,
       industry: null,
       currency: "USD",
+      capSource: fallbackCap ? "bundled" : null,
       metrics: fallbackCap ? { market_cap: fallbackCap } : {},
       annual: [],
       dividends: [],
@@ -451,6 +463,8 @@ async function fundamentalsRoute(symbol) {
     sector: yr?.assetProfile?.sector || null,
     industry: yr?.assetProfile?.industry || null,
     currency: yr?.price?.currency || tq?.currency || "USD",
+    capSource: value(yr?.price, "marketCap") != null ? "yahoo" : tq?.market_cap != null ? "tencent" : null,
+    capDate: value(yr?.price, "marketCap") == null ? tq?.date : null,
     metrics,
     annual: [],
     dividends: [],

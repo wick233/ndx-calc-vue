@@ -136,13 +136,16 @@ test('end-to-end integration across real D1, Cron, 5y frequency, cloud watchlist
     // Block 1B: Priced US ETF check-in + P&L + CSV download
     await qqqCard.getByRole('button', { name: '已买入打卡' }).click();
     await qqqCard.getByRole('button', { name: '取最新收盘价' }).click();
-    await qqqCard.getByText('参考收盘价 520.00（2026-12-02）').waitFor();
+    await qqqCard.getByText('参考收盘价 520.00（Yahoo Finance · 日线日期 2026-12-02）').waitFor();
     await qqqCard.locator('input[type="number"]').nth(0).fill('400');
     await qqqCard.locator('input[type="number"]').nth(1).fill('400');
     await qqqCard.getByRole('button', { name: '确认打卡' }).click();
     await qqqCard.getByText(/持仓均价 400\.00 USD/).waitFor();
     await qqqCard.getByText(/估算市值 520 USD/).waitFor();
     await qqqCard.getByText(/\+120 \(\+30\.00%\)/).waitFor();
+    await page.getByRole('button', { name: '实盘年化收益率（XIRR）说明' }).first().click();
+    assert.match(await page.getByRole('dialog', { name: '实盘年化收益率（XIRR）' }).innerText(), /资金加权/);
+    await page.keyboard.press('Escape');
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: '导出 CSV' }).click(),
@@ -197,6 +200,8 @@ test('end-to-end integration across real D1, Cron, 5y frequency, cloud watchlist
     await cnCard.getByText(/累计 180\.00 份/).waitFor();
     await cnCard.getByText(/持仓均价 2\.2222 CNY/).waitFor();
     await cnCard.getByText(/估算市值 450 CNY/).waitFor();
+    assert.ok((await cnCard.innerText()).includes(`东方财富 · 净值日 ${d2}`));
+    assert.ok((await page.locator('.plans-holdings').innerText()).includes(`东方财富 · 净值日 ${d2}`));
 
     // Block 2: Top100 risk metrics + compare table + theme + 5y frequency default & quick switches + /plans prefill
     await page.goto(`${origin}/top100`);
@@ -205,6 +210,9 @@ test('end-to-end integration across real D1, Cron, 5y frequency, cloud watchlist
     await page.getByText('距区间高点回撤').waitFor();
     await page.getByText('区间最大回撤').waitFor();
     await page.getByText('年化波动率').waitFor();
+    await page.getByRole('button', { name: '年化波动率说明' }).first().click();
+    assert.match(await page.getByRole('dialog', { name: '年化波动率' }).innerText(), /标准差/);
+    await page.keyboard.press('Escape');
     await page.getByRole('button', { name: '多股对比' }).click();
     await page.getByRole('button', { name: /NVDA NVIDIA/ }).click();
     await page.getByRole('button', { name: /AAPL Apple/ }).click();
@@ -221,6 +229,9 @@ test('end-to-end integration across real D1, Cron, 5y frequency, cloud watchlist
     assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
     await page.getByRole('heading', { name: '回测结果' }).waitFor();
     const legend = page.locator('.chart-legend');
+    await page.getByRole('button', { name: '盈亏／累计投入说明' }).first().click();
+    assert.match(await page.getByRole('dialog', { name: '盈亏／累计投入' }).innerText(), /不是年化收益率/);
+    await page.keyboard.press('Escape');
     await legend.getByText(/每个交易日/).waitFor();
     await legend.getByText(/每周/).waitFor();
     await legend.getByText(/每月/).waitFor();

@@ -43,7 +43,7 @@ defineProps({ fund: { type: Object, required: true } });
       <h4>指数跟踪与持仓</h4>
       <p>{{ fund.tracking.description }}</p>
       <p>成份股调整、股价变化及基金跟踪操作都可能改变实际持仓或权重。<a :href="fund.tracking.methodology" target="_blank" rel="noopener noreferrer">指数编制方法</a></p>
-      <p>季报持仓截至 <time :datetime="fund.portfolio.date">{{ fund.portfolio.date }}</time> · <a :href="fund.portfolio.report" target="_blank" rel="noopener noreferrer">基金季报</a></p>
+      <p>本地快照 · 季报持仓截至 <time :datetime="fund.portfolio.date">{{ fund.portfolio.date }}</time> · <a :href="fund.portfolio.report" target="_blank" rel="noopener noreferrer">基金季报</a></p>
       <div v-for="group in fund.portfolio.groups" :key="group.title">
         <table>
           <caption>{{ group.title }}</caption>

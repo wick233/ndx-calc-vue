@@ -1,3 +1,7 @@
+<script setup>
+import MetricHelp from './MetricHelp.vue';
+</script>
+
 <template>
   <!-- 历史回测：把方案放到真实行情里 -->
   <div class="card" id="sec-backtest" data-section>
@@ -93,6 +97,7 @@
     </details>
     <details style="margin-top:10px">
       <summary style="cursor:pointer;font-size:12px;color:var(--text-secondary)">更多指标（年化收益率、净值回撤、跑赢预期、一次性投入与止盈对照）</summary>
+      <p class="note">现金流年化收益率<MetricHelp metric="irr" /> · 净值最大回撤<MetricHelp metric="nav" /></p>
       <div class="dd" id="btgrid2"></div>
     </details>
 

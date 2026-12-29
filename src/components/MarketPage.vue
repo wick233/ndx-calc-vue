@@ -1,4 +1,5 @@
 <script setup>
+import MetricHelp from './MetricHelp.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import FundDisclosure from './FundDisclosure.vue';
 import IndexChart from './IndexChart.vue';
@@ -41,35 +42,36 @@ const indexInterval = ref('1d');
 const indexChartStyle = ref('candle');
 const activeMas = ref([20, 50]);
 const indexLoading = ref(false);
-const indexError = ref('');
 const indexCache = new Map();
 const indexStore = ref({ ndx100: null, sp500: null });
 let indexRequestSeq = 0;
 
 const activeIndexMeta = computed(() => INDEX_META[indexMode.value] || INDEX_META.ndx100);
 
-function fallbackBarsFor(id, targetRange = indexRange.value) {
+function indexEntry(id) {
+  const name = INDEX_META[id].name;
+  const live = indexStore.value[id];
+  if (live?.bars?.length) return { ...live, id, name, fallback: false };
   const raw = id === 'sp500' ? window.SPX_DATA : window.NDX_DATA;
-  return sliceBarsByRange(fallbackMonthlyIndexBars(raw), targetRange);
+  const bars = sliceBarsByRange(fallbackMonthlyIndexBars(raw), indexRange.value);
+  return { id, name, bars, source: raw?.source, prevClose: null, fallback: true };
 }
 
-const activeIndexEntry = computed(() => {
-  const id = indexMode.value === 'sp500' ? 'sp500' : 'ndx100';
-  const live = indexStore.value[id];
-  if (live?.bars?.length) return { ...live, fallback: false };
-  return { bars: fallbackBarsFor(id), prevClose: null, fallback: true };
-});
-
+const activeIndexEntry = computed(() => indexEntry(activeIndexMeta.value.id));
 const activeIndexBars = computed(() => activeIndexEntry.value.bars);
 const isIndexFallback = computed(() => activeIndexEntry.value.fallback);
 const effectiveChartStyle = computed(() => (isIndexFallback.value ? 'line' : indexChartStyle.value));
 const indexStats = computed(() => computeIndexStats(activeIndexBars.value, activeIndexEntry.value.prevClose));
 
-const compareEntries = computed(() => ['ndx100', 'sp500'].map(id => {
-  const live = indexStore.value[id];
-  const bars = live?.bars?.length ? live.bars : fallbackBarsFor(id);
-  return { id, name: INDEX_META[id].name, bars, fallback: !(live?.bars?.length) };
-}));
+const compareEntries = computed(() => ['ndx100', 'sp500'].map(indexEntry));
+const visibleEntries = computed(() => indexMode.value === 'compare' ? compareEntries.value : [activeIndexEntry.value]);
+function indexObservation(entry) {
+  const last = entry.bars.at(-1);
+  if (!last) return '接口与本地快照均不可用';
+  if (entry.fallback) return `回退至本地月度快照 · ${entry.source || '来源未知'} · 截至 ${last.label}`;
+  const period = INDEX_INTERVALS.find(([id]) => id === indexInterval.value)[1];
+  return `Yahoo Finance · ${period} · 末根 K 线标记 ${last.date}（可能缓存或尚未收盘）`;
+}
 const isCompareFallback = computed(() => compareEntries.value.some(entry => entry.fallback));
 const compareIndexSeries = computed(() => buildIndexComparisonSeries(compareEntries.value));
 
@@ -89,7 +91,6 @@ async function fetchIndexHistory(id, targetRange, targetInterval) {
 async function loadIndexOverview() {
   const seq = ++indexRequestSeq;
   indexLoading.value = true;
-  indexError.value = '';
   const targets = indexMode.value === 'compare' ? ['ndx100', 'sp500'] : [indexMode.value];
   try {
     const entries = await Promise.all(targets.map(async id => {
@@ -100,19 +101,7 @@ async function loadIndexOverview() {
       }
     }));
     if (seq !== indexRequestSeq) return;
-    const next = { ...indexStore.value };
-    const failures = [];
-    for (const [id, result] of entries) {
-      if (result.bars?.length) next[id] = result;
-      else {
-        next[id] = null;
-        failures.push(result.error);
-      }
-    }
-    indexStore.value = next;
-    if (failures.length && targets.every(id => !next[id])) {
-      indexError.value = '实时日线暂不可用，已自动切换为本地月度收盘快照。';
-    }
+    indexStore.value = Object.fromEntries(entries);
   } finally {
     if (seq === indexRequestSeq) indexLoading.value = false;
   }
@@ -244,9 +233,9 @@ onMounted(() => {
         </div>
       </div>
 
-      <div v-if="indexMode !== 'compare' && indexStats" class="index-stats">
+      <div v-if="!indexLoading && indexMode !== 'compare' && indexStats" class="index-stats">
         <div>
-          <small>最新点位 ({{ indexStats.latest.label || indexStats.latest.date }})</small>
+          <small>最新点位 ({{ indexStats.latest.label || indexStats.latest.date }})<MetricHelp metric="daily" /></small>
           <strong>
             {{ indexStats.latest.close.toFixed(2) }}
             <span v-if="indexStats.dailyChangePct != null" :class="indexStats.dailyChangePct >= 0 ? 'up' : 'down'">
@@ -255,15 +244,15 @@ onMounted(() => {
           </strong>
         </div>
         <div>
-          <small>区间表现</small>
+          <small>区间表现<MetricHelp metric="change" /></small>
           <strong :class="(indexStats.returnPct ?? 0) >= 0 ? 'up' : 'down'">{{ formatPct(indexStats.returnPct) }}</strong>
         </div>
         <div>
-          <small>距区间高点回撤</small>
+          <small>距区间高点回撤<MetricHelp metric="current" /></small>
           <strong :class="indexStats.drawdownFromHigh < 0 ? 'down' : ''">{{ formatPct(indexStats.drawdownFromHigh) }}</strong>
         </div>
         <div>
-          <small>区间最大回撤</small>
+          <small>区间最大回撤<MetricHelp metric="maximum" /></small>
           <strong :class="indexStats.maxDrawdown < 0 ? 'down' : ''">{{ formatPct(indexStats.maxDrawdown) }}</strong>
         </div>
         <div>
@@ -272,16 +261,20 @@ onMounted(() => {
         </div>
       </div>
 
-      <p v-if="indexError" class="market-note" role="status">{{ indexError }}</p>
-      <p v-else-if="indexLoading" class="market-note" role="status">正在加载指数走势…</p>
+      <p v-if="indexLoading" class="market-note" role="status">正在加载指数走势…</p>
 
-      <template v-if="indexMode === 'compare'">
+      <template v-else>
+        <p v-for="entry in visibleEntries" :key="entry.id" class="market-note">
+          {{ entry.name }} · {{ indexObservation(entry) }}
+        </p>
+      </template>
+      <template v-if="!indexLoading && indexMode === 'compare'">
         <QuoteChart v-if="compareIndexSeries.length" :series="compareIndexSeries"
           label="纳指 100 与标普 500 区间涨跌幅对比" percent currency="%"
           :monthly="isCompareFallback || indexInterval === '1mo'" />
         <p v-else role="status" class="market-note">暂无对比数据。</p>
       </template>
-      <template v-else>
+      <template v-else-if="!indexLoading">
         <IndexChart v-if="activeIndexBars.length" :bars="activeIndexBars"
           :label="`${activeIndexMeta.name} ${activeIndexMeta.ticker} 指数走势`"
           :chart-style="effectiveChartStyle" :ma-periods="activeMas"
@@ -311,7 +304,7 @@ onMounted(() => {
 
     <section ref="publicChartSection" class="market-panel" aria-labelledby="public-chart-title">
       <h2 id="public-chart-title">场内公开行情</h2>
-      <p class="market-note">支持股票、ETF 和指数（TradingView 组件）。部分官方指数直连可能受交易所授权限制，可用对应的 QQQ / SPY 查看实时行情。</p>
+      <p class="market-note">支持股票、ETF 和指数（TradingView 组件）。部分官方指数直连可能受交易所授权限制，可查看对应的 QQQ / SPY。报价时间及延迟以组件标注为准。</p>
       <div class="market-row">
         <button v-if="!publicChartSymbol || (requestedSymbol && requestedSymbol !== publicChartSymbol)" class="btn" type="button" @click="loadPublicChart">{{ publicChartSymbol ? `查看 ${requestedSymbol}` : '加载公开行情' }}</button>
         <button class="btn" type="button" @click="publicChartSymbol = 'NASDAQ:QQQ'">QQQ (纳指100)</button>
@@ -346,10 +339,10 @@ onMounted(() => {
         </p>
         <MarketChart v-if="latest" :points="points" :symbol="active.code" :axis-title="chartTitle"
           :currency="active.currency" :monthly="isQqq" />
-        <p v-else role="status">QQQ 月度数据暂不可用。</p>
-        <p v-if="isQqq" class="market-note">项目月度数据{{ latest && qqqSource ? ` · 来源 ${qqqSource}` : '' }}。收盘价经过拆股调整，复权价计入分红再投资。</p>
+        <p v-else role="status">{{ isQqq ? 'QQQ 月度数据' : '季末净值' }}暂不可用。</p>
+        <p v-if="isQqq" class="market-note">项目本地月度快照{{ latest && qqqSource ? ` · 来源 ${qqqSource}` : '' }}。收盘价经过拆股调整，复权价计入分红再投资。</p>
         <template v-else>
-          <p class="market-note">图中仅有季报披露的季末单位净值。日净值可在南方基金官网查看。</p>
+          <p class="market-note">来源：南方基金季报 · 本地季末单位净值快照，非日净值。日净值可在南方基金官网查看。</p>
           <details class="market-reports">
             <summary>季末净值与报告</summary>
             <ul>

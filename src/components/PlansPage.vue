@@ -1,6 +1,7 @@
 <script setup>
+import { planFields, validationError } from '../core/plan-form.js';
 import ReturnGuide from './ReturnGuide.vue';
-import { fxObservation, latestQuote } from '../data/market-service.js';
+import { fxObservation, latestQuote, quoteObservation } from '../data/market-service.js';
 const fxSnapshot = fxObservation(window.FX_DATA);
 import { computed, nextTick, onMounted, ref } from 'vue';
 import BackupPanel from './BackupPanel.vue';
@@ -17,7 +18,8 @@ import {
   PERIODS_PER_YEAR as periodsPerYear,
   toMonthlyEquivalent,
 } from '../core/plan-projection.js';
-import { computePortfolioDashboard, parseCheckinsCsv } from '../core/portfolio-stats.js';
+import { computePortfolioDashboard } from '../core/portfolio-stats.js';
+import { useCheckinCsv } from './useCheckinCsv.js';
 import { useTheme } from '../core/theme.js';
 import { fundPresets } from '../data/fund-disclosures.js';
 import { consumePlanDraft, consumePlanSelection, parsePlanSymbol, storeCalcDraft, storePlanSelection } from '../data/market-plan.js';
@@ -45,7 +47,7 @@ const visibleLimit = ref(20);
 const checkinFilter = ref('all');
 const quotesBySymbol = ref({});
 const fetchingPrice = ref(false);
-const exportingCsv = ref(false);
+
 const barkConfigured = ref(false);
 const webhookConfigured = ref(false);
 const loading = ref(true);
@@ -68,9 +70,7 @@ const checkinFetchedQuote = ref(null);
 const editingExecId = ref(null);
 const editingExecPrice = ref('');
 const syncingPendingNav = ref(false);
-const showCsvImport = ref(false);
-const csvImportText = ref('');
-const importingCsv = ref(false);
+
 const symbolField = ref(null);
 const deleteDialog = ref(null);
 const deleting = ref(null);
@@ -540,42 +540,6 @@ async function logout() {
   }
 }
 
-function planFields({ mode, symbol, amount, currency, frequency, day, time, notifyQuote, dipEnabled, dipThreshold, dipMultiplier, portfolio, portfolioLegs }) {
-  const isPortfolio = mode === 'portfolio' || Boolean(portfolio?.legs?.length);
-  const out = {
-    symbol: isPortfolio ? 'PORTFOLIO' : symbol,
-    amount,
-    currency,
-    frequency,
-    day: frequency === 'daily' ? 1 : day,
-    time,
-  };
-  if (isPortfolio) {
-    const rawLegs = Array.isArray(portfolio?.legs) ? portfolio.legs : (Array.isArray(portfolioLegs) ? portfolioLegs : []);
-    const legs = rawLegs.map(leg => {
-      const item = {
-        symbol: String(leg.symbol || '').trim().toUpperCase(),
-        weightPct: Math.round(Number(leg.weightPct) * 10) / 10,
-      };
-      if (typeof leg.label === 'string' && leg.label.trim()) item.label = leg.label.trim().slice(0, 24);
-      return item;
-    });
-    const sum = legs.reduce((acc, leg) => acc + (Number.isFinite(leg.weightPct) ? leg.weightPct : 0), 0);
-    out.portfolio = {
-      legs,
-      cashPct: Math.max(0, Math.round((100 - sum) * 10) / 10),
-    };
-  }
-  if (notifyQuote === false) out.notifyQuote = false;
-  const threshold = dipEnabled === false ? null : Number(dipThreshold);
-  const multiplier = Number(dipMultiplier);
-  if (Number.isFinite(threshold) && threshold >= 5) {
-    out.dipThreshold = Math.round(threshold * 10) / 10;
-    out.dipMultiplier = Number.isFinite(multiplier) && multiplier >= 1.1 ? Math.round(multiplier * 10) / 10 : 2;
-  }
-  return out;
-}
-
 async function editPlan(plan) {
   editing.value = plan;
   const isPf = Boolean(plan.portfolio?.legs?.length);
@@ -625,44 +589,6 @@ function changeFrequency() {
   const converted = Math.round(amount * (fromPeriods / toPeriods) * 100) / 100;
   if (converted > 0) form.value.amount = String(converted);
   syncMonthlyBudgetFromAmount();
-}
-
-function validationError(plan, rawAmount) {
-  if (plan.portfolio) {
-    if (!Array.isArray(plan.portfolio.legs) || !plan.portfolio.legs.length || plan.portfolio.legs.length > 6) {
-      return '组合需包含 1 至 6 只标的。';
-    }
-    const seen = new Set();
-    let sum = 0;
-    for (const leg of plan.portfolio.legs) {
-      if (!/^[A-Z0-9.-]{1,15}$/.test(leg.symbol) || leg.symbol === 'PORTFOLIO') {
-        return `请输入有效的组合标的代码（如 021000、513650 或 QQQ）。`;
-      }
-      if (seen.has(leg.symbol)) return `组合内标的代码不能重复：${leg.symbol}`;
-      seen.add(leg.symbol);
-      if (!Number.isFinite(leg.weightPct) || leg.weightPct <= 0 || leg.weightPct > 100) {
-        return `${leg.symbol} 权重需在 0.1% 至 100% 之间。`;
-      }
-      sum = Math.round((sum + leg.weightPct) * 10) / 10;
-    }
-    if (sum <= 0 || sum > 100) return '组合股票权重之和需大于 0% 且不超过 100%。';
-  } else if (!/^[A-Z0-9.-]{1,15}$/.test(plan.symbol)) {
-    return '请输入 1–15 位标的代码，仅支持英文字母、数字、点和连字符。';
-  }
-  if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(rawAmount) || !(plan.amount > 0 && plan.amount <= 1e8)) {
-    return '请输入大于 0 且不超过 100,000,000 的金额，最多两位小数。';
-  }
-  if (!['USD', 'CNY'].includes(plan.currency)) return '请选择美元或人民币。';
-  const max = plan.frequency === 'daily' ? 1 : plan.frequency === 'weekly' ? 7 : plan.frequency === 'monthly' ? 31 : 0;
-  if (!Number.isInteger(plan.day) || plan.day < 1 || plan.day > max) return '请选择有效的提醒日期。';
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(plan.time)) return '请选择有效的提醒时间。';
-  if (form.value.dipEnabled) {
-    const t = Number(form.value.dipThreshold);
-    const m = Number(form.value.dipMultiplier);
-    if (!Number.isFinite(t) || t < 5 || t > 80) return '回撤加仓阈值需在 5% 至 80% 之间。';
-    if (!Number.isFinite(m) || m < 1.1 || m > 5) return '回撤加仓倍数需在 1.1 至 5 倍之间。';
-  }
-  return '';
 }
 
 async function mutate(area, action, fallback) {
@@ -732,7 +658,7 @@ function submitPlan() {
     symbol: isPortfolioForm.value ? 'PORTFOLIO' : form.value.symbol.trim().toUpperCase(),
     amount: Number(rawAmount),
   };
-  error.value = validationError(payload, rawAmount);
+  error.value = validationError(payload, rawAmount, form.value);
   if (error.value) return;
   const existing = editing.value;
   const initialAmt = !existing ? parsedInitialPrincipal.value : 0;
@@ -912,7 +838,7 @@ async function fetchHistoricalClose(symbol, ymd) {
     const data = await response.json();
     if (data?.matched === false) return { unmatched: true, requestedDate: data.requestedDate || ymd, latestDate: data.latestDate || '' };
     const price = Number(data?.price);
-    return Number.isFinite(price) && price > 0 ? { price, date: data.date || ymd } : null;
+    return Number.isFinite(price) && price > 0 && data.date ? { price, date: data.date, source: data.source || 'eastmoney' } : null;
   }
   if (!isUsTicker(symbol)) return null;
   const endYmd = shiftYmd(ymd, 7);
@@ -925,7 +851,7 @@ async function fetchHistoricalClose(symbol, ymd) {
   const bars = Array.isArray(data?.bars) ? data.bars : [];
   for (const bar of bars) {
     const [date, , close] = bar || [];
-    if (Number.isFinite(close) && close > 0) return { price: close, date: date || ymd };
+    if (Number.isFinite(close) && close > 0 && date) return { price: close, date, source: 'top100' };
   }
   return null;
 }
@@ -948,7 +874,7 @@ async function fillLatestPrice(plan) {
         error.value = `${hist.requestedDate} 净值暂未公布（当前最新至 ${hist.latestDate || '未知'}），可留空等待自动补录。`;
       } else if (hist?.price) {
         checkinPrice.value = String(hist.price);
-        checkinFetchedQuote.value = { price: hist.price, date: hist.date, isHistorical: true };
+        checkinFetchedQuote.value = { ...hist, isHistorical: true };
       } else {
         checkinFetchedQuote.value = null;
         error.value = `暂未获取到 ${targetSymbol} 在 ${targetDate} 的${isCnFund(targetSymbol) ? '净值' : '收盘价'}，可手动填写。`;
@@ -1145,108 +1071,14 @@ async function showMoreExecutions() {
   }
 }
 
-async function handleCsvFile(event) {
-  const file = event.target?.files?.[0];
-  if (!file) return;
-  try {
-    csvImportText.value = await file.text();
-  } catch {
-    feedbackArea.value = 'checkins';
-    error.value = '读取 CSV 文件失败。';
-  }
-  event.target.value = '';
-}
-
-async function submitCsvImport() {
-  if (importingCsv.value || pending.value) return;
-  feedbackArea.value = 'checkins';
-  error.value = '';
-  status.value = '';
-  const rows = parseCheckinsCsv(csvImportText.value);
-  if (!rows.length) {
-    error.value = '未解析到有效记录，请按「日期,标的,金额,单价(可选),方向(买入/卖出),备注」格式填写。';
-    return;
-  }
-  importingCsv.value = true;
-  try {
-    const response = await fetch(`${endpoint}/checkins/import`, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rows }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      error.value = data?.errors?.[0] || data?.error || '批量导入失败，请检查 CSV 格式。';
-      return;
-    }
-    if (Array.isArray(data.executions)) executions.value = data.executions;
-    if (Array.isArray(data.executionSummary)) executionSummary.value = data.executionSummary;
-    if (Array.isArray(data.executionCashflows)) executionCashflows.value = data.executionCashflows;
-    csvImportText.value = '';
-    showCsvImport.value = false;
-    refreshQuotesForPricedHoldings();
-    const skipNote = data.skipped ? `，跳过 ${data.skipped} 条（${data.errors?.[0] || '格式或计划不匹配'}）` : '';
-    status.value = `成功导入 ${data.imported} 条打卡记录${skipNote}。`;
-  } catch {
-    error.value = '批量导入失败，请稍后重试。';
-  } finally {
-    importingCsv.value = false;
-  }
-}
-
-function csvCell(value) {
-  const text = String(value ?? '');
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
-
-async function exportCheckinsCsv() {
-  if (exportingCsv.value) return;
-  exportingCsv.value = true;
-  feedbackArea.value = 'checkins';
-  error.value = '';
-  try {
-    let rows = filteredExecutions.value;
-    if (hasMoreExecutions.value) {
-      try {
-        const query = checkinFilter.value !== 'all' ? `&planId=${encodeURIComponent(checkinFilter.value)}` : '';
-        const data = await request(`${endpoint}/checkins?limit=1000${query}`);
-        if (Array.isArray(data?.executions)) rows = data.executions;
-      } catch {
-        // Fallback to already-loaded records.
-      }
-    }
-    const header = ['打卡时间', '标的', '实投金额', '币种', '方向', '计价日期', '成交单价', '折算份额', '备注'];
-    const lines = [
-      header.map(csvCell).join(','),
-      ...rows.map(row => [
-        dateFormat.format(row.executedAt),
-        row.symbol,
-        row.amount,
-        row.currency,
-        row.side === 'sell' ? '卖出' : '买入',
-        row.navDate ?? '',
-        row.unitPrice ?? '',
-        row.shares ?? '',
-        row.note ?? '',
-      ].map(csvCell).join(',')),
-    ];
-    const blob = new Blob([`﻿${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `plans-checkins-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    status.value = `已导出 ${rows.length} 条打卡记录。`;
-  } catch {
-    error.value = '导出 CSV 失败，请稍后重试。';
-  } finally {
-    exportingCsv.value = false;
-  }
-}
+const {
+  showCsvImport, csvImportText, importingCsv, exportingCsv,
+  handleCsvFile, submitCsvImport, exportCheckinsCsv,
+} = useCheckinCsv({
+  endpoint, request, dateFormat, pending, feedbackArea, status, error,
+  filteredExecutions, hasMoreExecutions, checkinFilter, executions,
+  executionSummary, executionCashflows, refreshQuotesForPricedHoldings,
+});
 
 function sendTest() {
   if (!anyNotifyConfigured.value) return;
@@ -1335,7 +1167,7 @@ onMounted(() => {
           <h2 id="pnl-dashboard-title">实盘收益总览</h2>
           <span class="sub">折人民币参考汇率 1 USD ≈ ¥{{ portfolioDashboard.fxRate.toFixed(2) }}（{{ fxSnapshot.label }}） · <a href="/goal">退休目标与差距 →</a></span>
         </div>
-        <PlanPerformance :portfolio-dashboard="portfolioDashboard" />
+        <PlanPerformance :portfolio-dashboard="portfolioDashboard" :quotes="quotesBySymbol" />
       </section>
 
       <section class="plans-panel" aria-labelledby="plans-list-title">
@@ -1393,6 +1225,7 @@ onMounted(() => {
             <template v-if="!plan.portfolio && executionStats.get(plan.id)?.totalShares > 0">
               持仓均价 {{ priceFormat.format(executionStats.get(plan.id).avgCost) }} {{ plan.currency }}
               · 累计 {{ sharesFormat.format(executionStats.get(plan.id).totalShares) }} 份
+              · {{ quoteObservation(quotesBySymbol[plan.symbol]) }}
               <template v-if="planValuation(plan)">
                 · 估算市值 {{ amountFormat.format(planValuation(plan).value) }} {{ plan.currency }}
                 · 浮盈亏
@@ -1466,10 +1299,10 @@ onMounted(() => {
                 </button>
               </div>
               <span v-if="checkinFetchedQuote" class="sub">
-                已匹配{{ isCnFund(plan.portfolio ? checkinSymbol : plan.symbol) ? '单位净值' : '收盘价' }} {{ priceFormat.format(checkinFetchedQuote.price) }}（{{ checkinFetchedQuote.date }}）
+                已匹配{{ isCnFund(plan.portfolio ? checkinSymbol : plan.symbol) ? '单位净值' : '收盘价' }} {{ priceFormat.format(checkinFetchedQuote.price) }}（{{ quoteObservation(checkinFetchedQuote) }}）
               </span>
-              <span v-else-if="!isHistoricalCheckin && quotesBySymbol[plan.portfolio ? checkinSymbol : plan.symbol]?.date" class="sub">
-                参考{{ isCnFund(plan.portfolio ? checkinSymbol : plan.symbol) ? '单位净值' : '收盘价' }} {{ priceFormat.format(quotesBySymbol[plan.portfolio ? checkinSymbol : plan.symbol].price) }}（{{ quotesBySymbol[plan.portfolio ? checkinSymbol : plan.symbol].date }}）
+              <span v-else-if="!isHistoricalCheckin && quotesBySymbol[plan.portfolio ? checkinSymbol : plan.symbol]" class="sub">
+                参考{{ isCnFund(plan.portfolio ? checkinSymbol : plan.symbol) ? '单位净值' : '收盘价' }} {{ priceFormat.format(quotesBySymbol[plan.portfolio ? checkinSymbol : plan.symbol].price) }}（{{ quoteObservation(quotesBySymbol[plan.portfolio ? checkinSymbol : plan.symbol]) }}）
               </span>
               <span v-if="previewShares != null" class="sub">预计折算 {{ sharesFormat.format(previewShares) }} 份</span>
             </div>

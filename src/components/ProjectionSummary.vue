@@ -1,3 +1,7 @@
+<script setup>
+import MetricHelp from './MetricHelp.vue';
+</script>
+
 <template>
   <!-- 结果 -->
   <div class="card" id="herocard">
@@ -26,7 +30,7 @@
       <div class="v" id="t_prin">—</div><div class="m" id="t_prin_m"></div>
     </div>
     <div class="tile">
-      <div class="k"><span class="swatch" style="background:var(--series-2)"></span>投资收益</div>
+      <div class="k"><span class="swatch" style="background:var(--series-2)"></span>投资收益<MetricHelp metric="gain" /></div>
       <div class="v" id="t_gain">—</div><div class="m" id="t_gain_m"></div>
     </div>
     <div class="tile">
@@ -38,7 +42,7 @@
       <div class="v" id="t_bank">—</div><div class="m" id="t_bank_m"></div>
     </div>
     <div class="tile">
-      <div class="k">期末购买力（按通胀折现）</div>
+      <div class="k">期末购买力（按通胀折现）<MetricHelp metric="real" /></div>
       <div class="v" id="t_real">—</div><div class="m" id="t_real_m"></div>
     </div>
   </div>

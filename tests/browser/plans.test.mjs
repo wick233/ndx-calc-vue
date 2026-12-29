@@ -234,7 +234,7 @@ test('Top100 route loads independently and keeps its API under a dedicated prefi
   await page.getByRole('heading', { name: 'Apple Inc.' }).waitFor();
   await page.getByText('苹果公司简介').waitFor();
   assert.deepEqual(requests.map(request => request.path), [
-    '/api/top100/indices', '/api/top100/stocks?index=top100', '/api/top100/rank?index=top100&range=1mo', '/api/top100/stock/AAPL?range=1mo&interval=1d', '/api/top100/fundamentals/AAPL',
+    '/api/top100/indices', '/api/top100/stocks?index=top100', '/api/top100/rank?index=top100&range=1mo&includeMeta=1', '/api/top100/stock/AAPL?range=1mo&interval=1d', '/api/top100/fundamentals/AAPL',
   ]);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   assert.equal(await page.locator('#n_mon, #btgrid').count(), 0);
@@ -708,7 +708,7 @@ test('domestic fund plans fetch latest NAV via Eastmoney proxy and compute P&L',
   const card = page.getByRole('article', { name: '021000' });
   await card.getByRole('button', { name: '已买入打卡' }).click();
   await card.getByRole('button', { name: '取最新净值' }).click();
-  await card.getByText('参考单位净值 2.50（2026-12-01）').waitFor();
+  await card.getByText('参考单位净值 2.50（东方财富 · 净值日 2026-12-01）').waitFor();
   await card.getByText('预计折算 80.00 份').waitFor();
   await card.locator(`#checkin-price-${planId}`).fill('2');
   await card.getByRole('button', { name: '确认打卡' }).click();
@@ -824,7 +824,7 @@ test('supports back-entering historical buys for domestic funds and US ETFs with
   await cnCard.getByLabel(/买入日期/).fill('2026-10-15');
   await cnCard.getByRole('button', { name: '15:00 前买入（当日净值）' }).click();
   await cnCard.getByRole('button', { name: '取该日净值' }).click();
-  await cnCard.getByText('已匹配单位净值 2.00（2026-10-15）').waitFor();
+  await cnCard.getByText('已匹配单位净值 2.00（东方财富 · 净值日 2026-10-15）').waitFor();
   await cnCard.getByRole('button', { name: '确认打卡' }).click();
   // Latest live NAV (2.4) should NOT have been overwritten by historical 2.0 -> 100 shares * 2.4 = 240 (+20%)
   await cnCard.getByText(/持仓均价 2\.00 CNY/).waitFor();
@@ -836,7 +836,7 @@ test('supports back-entering historical buys for domestic funds and US ETFs with
   await usCard.getByRole('button', { name: '已买入打卡' }).click();
   await usCard.getByLabel(/买入日期/).fill('2026-10-15');
   await usCard.getByRole('button', { name: '取该日收盘价' }).click();
-  await usCard.getByText('已匹配收盘价 500.00（2026-10-15）').waitFor();
+  await usCard.getByText('已匹配收盘价 500.00（Yahoo Finance · 日线日期 2026-10-15）').waitFor();
   await usCard.getByRole('button', { name: '确认打卡' }).click();
   await usCard.getByText(/持仓均价 500\.00 USD/).waitFor();
   await usCard.getByText(/估算市值 550 USD/).waitFor();
@@ -1014,13 +1014,13 @@ test('Top100 rank view updates movers on range changes without race cancellation
   const gainers = moverGrid.locator('div').first();
   const losers = moverGrid.locator('div').nth(1);
   await gainers.getByText('+18.60%').waitFor();
-  assert.equal(await gainers.locator('button').first().innerText(), 'NVDA\n+18.60%');
+  assert.match(await gainers.locator('button').first().innerText(), /NVDA\s+\+18.60%\s+来源未知 · 日期未知/);
 
   const stockRequestsBefore = requests.filter(r => r.path.startsWith('/api/top100/stock/')).length;
   await page.getByRole('group', { name: '视图和时间范围' }).getByRole('button', { name: '当日' }).click();
   await gainers.getByText('+1.50%').waitFor();
   await losers.getByText('-2.40%').waitFor();
-  await page.getByText(/最近交易日（2026-12-24）涨跌表现，逢周末或节假日自动取最近一个交易日/).waitFor();
+  await gainers.getByText(/来源未知 · 2026-12-24/).first().waitFor();
   assert.equal(requests.filter(r => r.path.startsWith('/api/top100/stock/')).length, stockRequestsBefore);
 
   // Switching back to 个股走势 from 当日 must fall back to 1月 cleanly (no 1d request to /stock/)

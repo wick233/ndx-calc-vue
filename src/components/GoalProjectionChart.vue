@@ -1,4 +1,5 @@
 <script setup>
+import { downloadCsv } from '../core/csv-export.js';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 const props = defineProps({
@@ -269,7 +270,7 @@ function onKeyDown(event) {
 function exportCsv() {
   const headers = ['年份', '第N年', '累计本金', '投资收益', '预计总资产', '可持续月收益', '目标完成度(%)'];
   if (props.hasExtraCapital) headers.push('未加仓原资产', '加仓多出资产');
-  const lines = [headers.join(',')];
+  const rows = [headers];
   for (const row of tableRows.value) {
     const cols = [
       row.label,
@@ -284,15 +285,9 @@ function exportCsv() {
       cols.push(row.baseValue != null ? Math.round(row.baseValue) : '');
       cols.push(row.diffVsBase != null ? Math.round(row.diffVsBase) : '');
     }
-    lines.push(cols.join(','));
+    rows.push(cols);
   }
-  const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'goal-projection.csv';
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadCsv('goal-projection.csv', rows, '\n');
 }
 
 function measureWidth() {

@@ -1,3 +1,7 @@
+<script setup>
+import MetricHelp from './MetricHelp.vue';
+</script>
+
 <template>
   <!-- 参数：首屏聚焦 5 个核心项，其余进阶项收进折叠区 -->
   <div class="card" id="sec-params" data-section>
@@ -30,7 +34,10 @@
         <input type="range" id="r_mon" aria-label="每月定投滑块" min="0" max="30000" step="100" value="4167">
       </div>
       <div class="ctrl">
-        <label for="n_rate">预期年化收益率</label>
+        <div style="position:relative">
+          <label for="n_rate">预期年化收益率</label>
+          <MetricHelp metric="rate" style="position:absolute; top:-4px; right:0" />
+        </div>
         <div class="row"><input type="number" id="n_rate" inputmode="decimal" min="-10" max="30" step="0.5" value="12"><span class="unit">%</span></div>
         <input type="range" id="r_rate" aria-label="预期年化收益率滑块" min="-10" max="30" step="0.5" value="12">
       </div>

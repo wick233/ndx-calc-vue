@@ -23,6 +23,24 @@ test('production build runs the calculator and restores legacy share links', asy
     await page.route('**/*', route => route.request().url().startsWith(url) ? route.continue() : route.abort());
     await page.goto(url);
     await page.waitForFunction(() => document.getElementById('btgrid').children.length > 0);
+    const touch = await page.locator('#btsvg rect').evaluate(rect => {
+      const svg = rect.ownerSVGElement;
+      svg.style.transformOrigin = '0 0';
+      svg.style.transform = 'scale(0.5)';
+      const tip = document.querySelector('#bttip');
+      const fire = type => rect.dispatchEvent(new PointerEvent(type, {
+        pointerType: 'touch', pointerId: 1, clientX: rect.getBoundingClientRect().right,
+      }));
+      fire('pointerdown');
+      fire('pointerup');
+      const title = tip.querySelector('.t')?.textContent;
+      const visible = tip.classList.contains('on');
+      fire('pointercancel');
+      svg.style.transform = svg.style.transformOrigin = '';
+      return { title, visible, cancelled: !tip.classList.contains('on') };
+    });
+    assert.equal(touch.visible && touch.cancelled, true);
+    assert.equal(touch.title, `第 ${await page.locator('#n_yrs').inputValue()} 年 0 个月`);
     const hero = page.locator('#hero');
     const original = await hero.innerText();
     assert.notEqual(original, '—');

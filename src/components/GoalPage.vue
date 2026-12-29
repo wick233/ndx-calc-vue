@@ -1,4 +1,5 @@
 <script setup>
+import MetricHelp from './MetricHelp.vue';
 import { fxObservation, latestQuote } from '../data/market-service.js';
 const fxSnapshot = fxObservation(window.FX_DATA);
 import { computed, onMounted, ref, watch } from 'vue';
@@ -383,7 +384,7 @@ onMounted(() => {
 
       <div class="goal-kpis">
         <div class="goal-kpi">
-          <small>当前可持续月收益</small>
+          <small>当前可持续月收益<MetricHelp metric="income" /></small>
           <strong>¥{{ moneyFmt.format(Math.round(goalSummary.sustainableMonthlyIncome)) }} / 月</strong>
           <span class="sub">按 {{ goal.swrPct }}% 提取率 ÷ 12 折算</span>
         </div>
@@ -400,7 +401,7 @@ onMounted(() => {
           <strong>{{ formatMonths(goalSummary.monthsToGoal) }}</strong>
           <span class="sub">
             <template v-if="goalSummary.estimatedGoalYm && !goalSummary.reached">预计 {{ goalSummary.estimatedGoalYm }} · </template>
-            净年化 {{ goalSummary.effectiveNetRatePct.toFixed(2) }}%
+            净年化 {{ goalSummary.effectiveNetRatePct.toFixed(2) }}%<MetricHelp metric="net" />
           </span>
         </div>
         <div class="goal-kpi">
@@ -422,7 +423,7 @@ onMounted(() => {
       </div>
       <div class="goal-kpis">
         <div class="goal-kpi">
-          <small>当月估算盈亏</small>
+          <small>当月估算盈亏<MetricHelp metric="month" /></small>
           <strong v-if="monthlyPnlStats.currentMonthPnlCny != null" :class="monthlyPnlStats.currentMonthPnlCny >= 0 ? 'pnl-up' : 'pnl-down'">
             {{ formatSigned(monthlyPnlStats.currentMonthPnlCny) }}
           </strong>
@@ -432,7 +433,7 @@ onMounted(() => {
           </span>
         </div>
         <div class="goal-kpi">
-          <small>历史月均盈亏（{{ monthlyPnlStats.monthsHeld }} 个月）</small>
+          <small>历史月均盈亏（{{ monthlyPnlStats.monthsHeld }} 个月）<MetricHelp metric="average" /></small>
           <strong v-if="monthlyPnlStats.avgMonthlyPnlCny != null" :class="monthlyPnlStats.avgMonthlyPnlCny >= 0 ? 'pnl-up' : 'pnl-down'">
             {{ formatSigned(monthlyPnlStats.avgMonthlyPnlCny) }}
           </strong>
@@ -442,16 +443,16 @@ onMounted(() => {
           </span>
         </div>
         <div class="goal-kpi">
-          <small>累计总盈亏（含已落袋）</small>
+          <small>累计总盈亏（含已落袋）<MetricHelp metric="pnl" /></small>
           <strong :class="portfolioDashboard.totalPnlCny >= 0 ? 'pnl-up' : 'pnl-down'">
             {{ formatSigned(portfolioDashboard.totalPnlCny) }}
           </strong>
           <span v-if="portfolioDashboard.totalReturnPct != null" class="sub">
-            总收益率 {{ portfolioDashboard.totalReturnPct >= 0 ? '+' : '' }}{{ portfolioDashboard.totalReturnPct.toFixed(2) }}%
+            浮动收益率<MetricHelp metric="holding" /> {{ portfolioDashboard.totalReturnPct >= 0 ? '+' : '' }}{{ portfolioDashboard.totalReturnPct.toFixed(2) }}%
           </span>
         </div>
         <div class="goal-kpi">
-          <small>实盘年化（XIRR）</small>
+          <small>实盘年化（XIRR）<MetricHelp metric="xirr" /></small>
           <strong v-if="portfolioDashboard.xirrPct != null" :class="portfolioDashboard.xirrPct >= 0 ? 'pnl-up' : 'pnl-down'">
             {{ portfolioDashboard.xirrPct >= 0 ? '+' : '' }}{{ portfolioDashboard.xirrPct.toFixed(2) }}%
           </strong>

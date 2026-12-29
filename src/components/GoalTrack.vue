@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { compareAssets, recordObservation } from '../core/goal-risk.js';
+import { goalProgress } from '../core/goal-progress.js';
 const props = defineProps({
   dashboard: { type: Object, required: true }, summary: { type: Object, required: true },
   fx: { type: Object, required: true }, ready: Boolean,
@@ -52,6 +53,20 @@ function save(clear = false) {
 }
 const rows = computed(() => log.value ? compareAssets(log.value) : []);
 const latest = computed(() => rows.value.at(-1));
+const progress = computed(() => log.value && goalProgress(log.value, props.summary.goal.targetYears));
+const timing = computed(() => {
+  const { months, reason } = progress.value;
+  if (reason === 'before') return '低于基线起点，不倒推起点前的月份';
+  if (reason === 'nonGrowing') return '基线持平或下降，不换算提前或落后月数';
+  if (reason === 'unreachable') return '实际估值超出基线可换算范围';
+  if (Math.abs(months) < 0.05) return '与计划基本同步';
+  return `${months > 0 ? '提前' : '落后'}约 ${Math.abs(months).toFixed(1)} 个月`;
+});
+const adjustment = computed(() => {
+  const delta = progress.value.adjustment;
+  if (Math.abs(delta) < 0.5) return '与原月投基本相同';
+  return `比原月投${delta > 0 ? '增加' : '可减少'} ${money(Math.abs(delta))}`;
+});
 const chart = computed(() => {
   const values = rows.value.flatMap(r => r.actual == null ? [r.planned] : [r.planned, r.actual]);
   const low = Math.min(...values);
@@ -76,6 +91,14 @@ const chart = computed(() => {
       <p class="sub">基线 {{ log.start }} · 起点 {{ money(log.initial) }} · 月投 {{ money(log.monthly) }} · 名义净年化 {{ log.annualPct.toFixed(2) }}%（不扣通胀，修改目标不回写基线）</p>
       <strong>{{ latest.day }} · 实际 {{ money(latest.actual) }} · 计划 {{ money(latest.planned) }} · 偏差 {{ money(latest.diff) }}</strong>
       <p class="sub">计划从次月起按月复利并在月末加上月投。月中记录与当月底计划比较，偏差含投入时点、买卖、行情与汇率影响，不是投资盈亏。</p>
+      <div v-if="ready && progress" id="goal-progress" aria-live="polite">
+        <strong>按最新快照折算：{{ timing }}</strong>
+        <p>从基线起算 {{ summary.goal.targetYears }} 年，原计划期末资产 {{ money(progress.target) }}。</p>
+        <p v-if="progress.required !== null">快照次月起还剩 {{ progress.remaining }} 个月，需月投 {{ money(progress.required) }}（{{ adjustment }}）。</p>
+        <p v-else>截至快照月，计划已到期，不再反推月投。</p>
+        <p class="sub">月数按实际估值在原计划曲线上对应的时间折算，不代表退休日期变化。仅借用当前目标年限，按基线净年化和月末投入测算追平原计划所需金额，最低为零。不是退休资金缺口，不自动调整定投。</p>
+      </div>
+      <p v-else-if="ready" class="sub">目标年限或金额超出测算范围。</p>
       <p v-if="rows.length < 2">仅有一个月的记录，跨月后显示对照曲线。</p>
       <template v-else>
         <div class="scale"><span>{{ money(chart.high) }}</span><span><b class="actual">● 实际</b>　<b class="plan">┄ 计划</b></span></div>

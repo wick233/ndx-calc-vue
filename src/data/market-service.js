@@ -15,6 +15,13 @@ export function fxObservation(data) {
   return { rate: 7.2, date: '', kind: 'estimate', label: '固定估算值，非市场报价' };
 }
 
+// The Top100 history route uses Yahoo chart bars; fund NAV uses Eastmoney FSRQ.
+export function quoteObservation(quote) {
+  if (!quote) return '报价不可用，未计入估值';
+  const provider = { eastmoney: '东方财富 · 净值日', top100: 'Yahoo Finance · 日线日期' }[quote.source];
+  return `${provider || '来源未知 · 观察日'} ${quote.date || '未知'}`;
+}
+
 async function requestJson(path) {
   const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error(`行情请求失败 (${response.status})`);

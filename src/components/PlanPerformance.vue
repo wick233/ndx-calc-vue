@@ -1,7 +1,9 @@
 <script setup>
+import MetricHelp from './MetricHelp.vue';
+import { quoteObservation } from '../data/market-service.js';
 import QuoteChart from './QuoteChart.vue';
 
-defineProps({ portfolioDashboard: { type: Object, required: true } });
+defineProps({ quotes: { type: Object, required: true }, portfolioDashboard: { type: Object, required: true } });
 const amountFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 </script>
 
@@ -17,11 +19,11 @@ const amountFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }
       </span>
     </div>
     <div>
-      <small>累计总盈亏（含已落袋）</small>
+      <small>累计总盈亏（含已落袋）<MetricHelp metric="pnl" /></small>
       <strong :class="portfolioDashboard.totalPnlCny >= 0 ? 'pnl-up' : 'pnl-down'">
         {{ portfolioDashboard.totalPnlCny >= 0 ? '+' : '' }}¥{{ amountFormat.format(portfolioDashboard.totalPnlCny) }}
         <template v-if="portfolioDashboard.totalReturnPct != null">
-          ({{ portfolioDashboard.totalReturnPct >= 0 ? '+' : '' }}{{ portfolioDashboard.totalReturnPct.toFixed(2) }}%)
+          (浮动收益率<MetricHelp metric="holding" /> {{ portfolioDashboard.totalReturnPct >= 0 ? '+' : '' }}{{ portfolioDashboard.totalReturnPct.toFixed(2) }}%)
         </template>
       </strong>
       <span v-if="portfolioDashboard.totalRealizedCny !== 0" class="sub">
@@ -29,13 +31,13 @@ const amountFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }
       </span>
     </div>
     <div v-if="portfolioDashboard.dailyPnlCny != null">
-      <small>最新交易日单日盈亏</small>
+      <small>各标的最近单日盈亏（日期可能不同）<MetricHelp metric="day" /></small>
       <strong :class="portfolioDashboard.dailyPnlCny >= 0 ? 'pnl-up' : 'pnl-down'">
         {{ portfolioDashboard.dailyPnlCny >= 0 ? '+' : '' }}¥{{ amountFormat.format(portfolioDashboard.dailyPnlCny) }}
       </strong>
     </div>
     <div v-if="portfolioDashboard.xirrPct != null || portfolioDashboard.xirrStatus === 'too_short' || portfolioDashboard.xirrStatus === 'incomplete'">
-      <small>实盘年化收益率（XIRR）</small>
+      <small>实盘年化收益率（XIRR）<MetricHelp metric="xirr" /></small>
       <template v-if="portfolioDashboard.xirrPct != null">
         <strong :class="portfolioDashboard.xirrPct >= 0 ? 'pnl-up' : 'pnl-down'">
           {{ portfolioDashboard.xirrPct >= 0 ? '+' : '' }}{{ portfolioDashboard.xirrPct.toFixed(2) }}%
@@ -70,13 +72,14 @@ const amountFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }
           </template>
           <strong v-if="item.unrealized != null" :class="item.unrealized >= 0 ? 'pnl-up' : 'pnl-down'">
             · {{ item.unrealized >= 0 ? '+' : '' }}{{ amountFormat.format(item.unrealized) }}
-            <template v-if="item.returnPct != null">({{ item.returnPct >= 0 ? '+' : '' }}{{ item.returnPct.toFixed(2) }}%)</template>
+            <template v-if="item.returnPct != null">({{ item.returnPct >= 0 ? '+' : '' }}{{ item.returnPct.toFixed(2) }}%)<MetricHelp metric="holding" /></template>
           </strong>
           <span v-if="item.realized !== 0" class="sub">
             · 已落袋 {{ item.realized >= 0 ? '+' : '' }}{{ amountFormat.format(item.realized) }}
           </span>
         </span>
       </div>
+      <div v-if="item.shares > 0" class="sub">{{ quoteObservation(quotes[item.symbol]) }}</div>
       <div class="plans-bar-track" aria-hidden="true">
         <div class="plans-bar-fill" :style="{ width: `${Math.min(100, Math.max(2, item.weightPct))}%` }"></div>
       </div>

@@ -1,4 +1,5 @@
 <script setup>
+import MetricHelp from './MetricHelp.vue';
 import ReturnGuide from './ReturnGuide.vue';
 import { stockHistory } from '../data/market-service.js';
 import { computed, onMounted, ref, shallowRef } from 'vue';
@@ -177,10 +178,10 @@ onMounted(() => {
         <article v-for="strategy in result.strategies" :key="strategy.id">
           <h3>{{ labels[strategy.id] }}</h3>
           <dl>
-            <div><dt>平均买入成本／股</dt><dd>{{ money(strategy.averageCost) }}</dd></div>
-            <div><dt>期末账户资产（含现金）</dt><dd>{{ money(strategy.value) }}</dd></div>
-            <div><dt>盈亏</dt><dd>{{ money(strategy.gain) }}</dd></div>
-            <div><dt>盈亏／累计投入</dt><dd>{{ strategy.returnPct.toFixed(2) }}%</dd></div>
+            <div><dt>平均买入成本／股<MetricHelp metric="cost" /></dt><dd>{{ money(strategy.averageCost) }}</dd></div>
+            <div><dt>期末账户资产（含现金）<MetricHelp metric="assets" /></dt><dd>{{ money(strategy.value) }}</dd></div>
+            <div><dt>盈亏<MetricHelp metric="profit" /></dt><dd>{{ money(strategy.gain) }}</dd></div>
+            <div><dt>盈亏／累计投入<MetricHelp metric="simple" /></dt><dd>{{ strategy.returnPct.toFixed(2) }}%</dd></div>
             <div><dt>买入次数</dt><dd>{{ strategy.count }}</dd></div>
           </dl>
         </article>

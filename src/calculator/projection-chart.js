@@ -1,5 +1,6 @@
 import { ymLabel } from '../core/calendar.js';
 import { bindChartPointer } from './chart-pointer.js';
+import { chartIndex, tooltipLeft } from './chart-geometry.js';
 import { axisFmt, mk, niceTicks, yuan } from './chart-utils.js';
 
 export function drawProjectionChart(d, lockedPlanA, { svg, cbox, tip }) {
@@ -141,11 +142,8 @@ export function drawProjectionChart(d, lockedPlanA, { svg, cbox, tip }) {
 
 function bindHover(svg, tip, g) {
   function show(evt) {
-    var box = svg.getBoundingClientRect(),
-        px = (evt.clientX - box.left) * (g.W / box.width),
-        frac = (px - g.M.l) / g.iw,
-        i = Math.round(frac * (g.pts.length - 1));
-    i = Math.min(g.pts.length - 1, Math.max(0, i));
+    var box = svg.getBoundingClientRect();
+    var i = chartIndex(evt.clientX, box, g.W, g.M.l, g.iw, g.pts.length - 1);
     var p = g.pts[i], x = g.X(p.y);
 
     g.cross.setAttribute("x1", x); g.cross.setAttribute("x2", x); g.cross.setAttribute("opacity", 1);
@@ -186,9 +184,8 @@ function bindHover(svg, tip, g) {
     tip.classList.add("on");
 
     // 浮层变高了，纵向也要夹住，别掉出图表区
-    var scale = box.width / g.W, lx = x * scale + 14;
-    if (lx + tip.offsetWidth > box.width) lx = x * scale - tip.offsetWidth - 14;
-    tip.style.left = Math.max(0, lx) + "px";
+    var scale = box.width / g.W;
+    tip.style.left = tooltipLeft(x * scale, box.width, tip.offsetWidth, 14) + "px";
     tip.style.top = Math.max(0, Math.min(g.Y(p.val) * scale - 12,
                                          box.height - tip.offsetHeight)) + "px";
   }

@@ -1,7 +1,12 @@
 <script setup>
+import ReturnGuide from './ReturnGuide.vue';
+import { fxObservation, latestQuote } from '../data/market-service.js';
+const fxSnapshot = fxObservation(window.FX_DATA);
 import { computed, nextTick, onMounted, ref } from 'vue';
+import BackupPanel from './BackupPanel.vue';
 import FundDisclosure from './FundDisclosure.vue';
-import QuoteChart from './QuoteChart.vue';
+import PlanPerformance from './PlanPerformance.vue';
+import { buildExecutionStats, summarizePlans, valuePlan } from '../core/plan-ledger.js';
 import {
   extractFundDailyLimit,
   fromMonthlyEquivalent,
@@ -9,9 +14,10 @@ import {
   mapSymbolToCalcIdx,
   projectPlanCompounding,
   resolvePlanFeePct,
+  PERIODS_PER_YEAR as periodsPerYear,
   toMonthlyEquivalent,
 } from '../core/plan-projection.js';
-import { computePortfolioDashboard, latestUsdCnyRate, parseCheckinsCsv } from '../core/portfolio-stats.js';
+import { computePortfolioDashboard, parseCheckinsCsv } from '../core/portfolio-stats.js';
 import { useTheme } from '../core/theme.js';
 import { fundPresets } from '../data/fund-disclosures.js';
 import { consumePlanDraft, consumePlanSelection, parsePlanSymbol, storeCalcDraft, storePlanSelection } from '../data/market-plan.js';
@@ -20,7 +26,7 @@ const { toggleLabel, toggleTheme } = useTheme();
 const endpoint = '/api/plans';
 const loginPath = `${endpoint}/login`;
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
-const periodsPerYear = { monthly: 12, weekly: 52, daily: 252 };
+
 const fundsByCode = new Map(fundPresets.map(fund => [fund.code, fund]));
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -207,82 +213,7 @@ const previewShares = computed(() => {
   return amt / price;
 });
 
-const executionStats = computed(() => {
-  const map = new Map();
-  if (Array.isArray(executionSummary.value)) {
-    for (const row of executionSummary.value) {
-      map.set(row.planId, {
-        count: Number(row.count) || 0,
-        buyCount: Number(row.buyCount ?? row.count) || 0,
-        sellCount: Number(row.sellCount) || 0,
-        total: Number(row.totalAmount) || 0,
-        totalSold: Number(row.totalSold) || 0,
-        pricedCount: Number(row.pricedCount) || 0,
-        pricedAmount: Number(row.pricedAmount) || 0,
-        totalShares: Number(row.totalShares) || 0,
-        avgCost: Number.isFinite(row.avgCost) && row.avgCost > 0 ? row.avgCost : null,
-        realizedPnl: Number(row.realizedPnl) || 0,
-        bySymbol: row.bySymbol && typeof row.bySymbol === 'object' ? row.bySymbol : {},
-      });
-    }
-    return map;
-  }
-  const ordered = [...executions.value].sort((a, b) => (a.executedAt || 0) - (b.executedAt || 0));
-  for (const row of ordered) {
-    const prev = map.get(row.planId) || { count: 0, buyCount: 0, sellCount: 0, total: 0, totalSold: 0, pricedCount: 0, pricedAmount: 0, totalShares: 0, avgCost: null, realizedPnl: 0, bySymbol: {} };
-    const amt = Number(row.amount) || 0;
-    const shares = Number(row.shares) || 0;
-    const sym = String(row.symbol || '').trim().toUpperCase();
-    const symBucket = sym ? (prev.bySymbol[sym] || { symbol: sym, count: 0, buyCount: 0, sellCount: 0, totalAmount: 0, totalSold: 0, pricedCount: 0, pricedAmount: 0, totalShares: 0, avgCost: null, realizedPnl: 0 }) : null;
-    prev.count += 1;
-    if (symBucket) symBucket.count += 1;
-    if (row.side === 'sell') {
-      prev.sellCount += 1;
-      prev.totalSold += amt;
-      if (symBucket) { symBucket.sellCount += 1; symBucket.totalSold += amt; }
-      if (shares > 0 && prev.totalShares > 0) {
-        const avg = prev.pricedAmount / prev.totalShares;
-        const soldShares = Math.min(shares, prev.totalShares);
-        const soldCost = avg * soldShares;
-        prev.realizedPnl += amt - soldCost;
-        prev.totalShares = Math.max(0, prev.totalShares - soldShares);
-        prev.pricedAmount = Math.max(0, prev.pricedAmount - soldCost);
-        prev.avgCost = prev.totalShares > 0 ? prev.pricedAmount / prev.totalShares : null;
-      }
-      if (symBucket && shares > 0 && symBucket.totalShares > 0) {
-        const avg = symBucket.pricedAmount / symBucket.totalShares;
-        const soldShares = Math.min(shares, symBucket.totalShares);
-        const soldCost = avg * soldShares;
-        symBucket.realizedPnl += amt - soldCost;
-        symBucket.totalShares = Math.max(0, symBucket.totalShares - soldShares);
-        symBucket.pricedAmount = Math.max(0, symBucket.pricedAmount - soldCost);
-        symBucket.avgCost = symBucket.totalShares > 0 ? symBucket.pricedAmount / symBucket.totalShares : null;
-      }
-    } else {
-      prev.buyCount += 1;
-      prev.total += amt;
-      if (shares > 0) {
-        prev.pricedCount += 1;
-        prev.pricedAmount += amt;
-        prev.totalShares += shares;
-        prev.avgCost = prev.pricedAmount / prev.totalShares;
-      }
-      if (symBucket) {
-        symBucket.buyCount += 1;
-        symBucket.totalAmount += amt;
-        if (shares > 0) {
-          symBucket.pricedCount += 1;
-          symBucket.pricedAmount += amt;
-          symBucket.totalShares += shares;
-          symBucket.avgCost = symBucket.pricedAmount / symBucket.totalShares;
-        }
-      }
-    }
-    if (symBucket) prev.bySymbol[sym] = symBucket;
-    map.set(row.planId, prev);
-  }
-  return map;
-});
+const executionStats = computed(() => buildExecutionStats(executionSummary.value, executions.value));
 
 const portfolioDashboard = computed(() => computePortfolioDashboard({
   plans: plans.value || [],
@@ -291,7 +222,7 @@ const portfolioDashboard = computed(() => computePortfolioDashboard({
   hasMoreExecutions: hasMoreExecutions.value,
   summaryMap: executionStats.value,
   quotesBySymbol: quotesBySymbol.value,
-  fxRate: latestUsdCnyRate(typeof window !== 'undefined' ? window.FX_DATA : null),
+  fxRate: fxSnapshot.rate,
 }));
 
 const portfolioLongTermProjection = computed(() => {
@@ -425,30 +356,7 @@ function sendPlanToCalculator(plan) {
   });
 }
 
-const portfolioOverview = computed(() => {
-  if (!plans.value?.length) return null;
-  let activeCount = 0;
-  let pausedCount = 0;
-  const monthlyByCurrency = { CNY: 0, USD: 0 };
-  const investedByCurrency = { CNY: 0, USD: 0 };
-  let totalCheckins = 0;
-
-  for (const plan of plans.value) {
-    if (plan.active) {
-      activeCount += 1;
-      const mult = (periodsPerYear[plan.frequency] || 12) / 12;
-      if (plan.currency in monthlyByCurrency) monthlyByCurrency[plan.currency] += (Number(plan.amount) || 0) * mult;
-    } else {
-      pausedCount += 1;
-    }
-    const stat = executionStats.value.get(plan.id);
-    if (stat) {
-      totalCheckins += stat.count;
-      if (plan.currency in investedByCurrency) investedByCurrency[plan.currency] += stat.total;
-    }
-  }
-  return { activeCount, pausedCount, monthlyByCurrency, investedByCurrency, totalCheckins };
-});
+const portfolioOverview = computed(() => summarizePlans(plans.value, executionStats.value));
 
 const filteredExecutions = computed(() => {
   if (checkinFilter.value === 'all') return executions.value;
@@ -486,72 +394,16 @@ function frequencyLabel(plan) {
 }
 
 function planValuation(plan) {
-  const stat = executionStats.value.get(plan.id);
-  if (!stat) return null;
-  if (plan.portfolio?.legs?.length && stat.bySymbol) {
-    let totalValue = 0;
-    let totalPriced = 0;
-    let count = 0;
-    for (const legStat of Object.values(stat.bySymbol)) {
-      const quote = quotesBySymbol.value[legStat.symbol];
-      if (legStat.totalShares > 0 && quote?.price > 0) {
-        totalValue += legStat.totalShares * quote.price;
-        totalPriced += Number(legStat.pricedAmount) || 0;
-        count++;
-      }
-    }
-    if (!count) return null;
-    const pnl = totalValue - totalPriced;
-    const pct = totalPriced > 0 ? (pnl / totalPriced) * 100 : 0;
-    return { value: totalValue, pnl, pct };
-  }
-  const quote = quotesBySymbol.value[plan.symbol];
-  if (!(stat.totalShares > 0) || !quote || !(quote.price > 0)) return null;
-  const value = stat.totalShares * quote.price;
-  const pnl = value - stat.pricedAmount;
-  const pct = stat.pricedAmount > 0 ? (pnl / stat.pricedAmount) * 100 : 0;
-  return { price: quote.price, date: quote.date, value, pnl, pct };
+  return valuePlan(plan, executionStats.value, quotesBySymbol.value);
 }
 
 async function fetchLatestClose(symbol) {
-  if (isCnFund(symbol)) {
-    try {
-      const response = await fetch(`${endpoint}/fund-nav/${encodeURIComponent(symbol)}`, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!response.ok) return null;
-      const data = await response.json();
-      const price = Number(data?.price);
-      if (!Number.isFinite(price) || price <= 0) return null;
-      const changePct = Number.isFinite(Number(data?.changePct)) ? Number(data.changePct) : null;
-      const quote = { price, date: data.date || '', changePct, source: 'eastmoney' };
-      quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
-      return quote;
-    } catch {
-      return null;
-    }
-  }
-  if (!isUsTicker(symbol)) return null;
+  if (!isCnFund(symbol) && !isUsTicker(symbol)) return null;
   try {
-    const response = await fetch(`/api/top100/stock/${encodeURIComponent(symbol)}?range=1wk&interval=1d`, {
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) return null;
-    const data = await response.json();
-    const bars = Array.isArray(data?.bars) ? data.bars : [];
-    const valid = bars
-      .map(bar => ({ date: bar?.[0] || '', close: Number(bar?.[2]) }))
-      .filter(row => Number.isFinite(row.close) && row.close > 0);
-    if (!valid.length) return null;
-    const latest = valid[valid.length - 1];
-    const prev = valid.length >= 2 ? valid[valid.length - 2].close : null;
-    const quote = { price: latest.close, prevClose: prev, date: latest.date, source: 'top100' };
-    quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
+    const quote = await latestQuote(symbol, isCnFund(symbol));
+    if (quote) quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
     return quote;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 async function refreshQuotesForPricedHoldings() {
@@ -1478,90 +1330,12 @@ onMounted(() => {
       </section>
 
       <section v-if="portfolioDashboard.hasValuation" class="plans-panel plans-pnl-panel" aria-labelledby="pnl-dashboard-title">
+        <ReturnGuide view="plans" />
         <div class="plans-checkins-head">
           <h2 id="pnl-dashboard-title">实盘收益总览</h2>
-          <span class="sub">折人民币参考汇率 1 USD ≈ ¥{{ portfolioDashboard.fxRate.toFixed(2) }} · <a href="/goal">退休目标与差距 →</a></span>
+          <span class="sub">折人民币参考汇率 1 USD ≈ ¥{{ portfolioDashboard.fxRate.toFixed(2) }}（{{ fxSnapshot.label }}） · <a href="/goal">退休目标与差距 →</a></span>
         </div>
-        <div class="plans-overview">
-          <div>
-            <small>估算总市值（折人民币）</small>
-            <strong>¥{{ amountFormat.format(portfolioDashboard.totalMarketValueCny) }}</strong>
-            <span class="sub">
-              <template v-if="portfolioDashboard.byCurrency.CNY.value > 0">¥{{ amountFormat.format(portfolioDashboard.byCurrency.CNY.value) }}</template>
-              <template v-if="portfolioDashboard.byCurrency.CNY.value > 0 && portfolioDashboard.byCurrency.USD.value > 0"> + </template>
-              <template v-if="portfolioDashboard.byCurrency.USD.value > 0">${{ amountFormat.format(portfolioDashboard.byCurrency.USD.value) }}</template>
-            </span>
-          </div>
-          <div>
-            <small>累计总盈亏（含已落袋）</small>
-            <strong :class="portfolioDashboard.totalPnlCny >= 0 ? 'pnl-up' : 'pnl-down'">
-              {{ portfolioDashboard.totalPnlCny >= 0 ? '+' : '' }}¥{{ amountFormat.format(portfolioDashboard.totalPnlCny) }}
-              <template v-if="portfolioDashboard.totalReturnPct != null">
-                ({{ portfolioDashboard.totalReturnPct >= 0 ? '+' : '' }}{{ portfolioDashboard.totalReturnPct.toFixed(2) }}%)
-              </template>
-            </strong>
-            <span v-if="portfolioDashboard.totalRealizedCny !== 0" class="sub">
-              其中已落袋 {{ portfolioDashboard.totalRealizedCny >= 0 ? '+' : '' }}¥{{ amountFormat.format(portfolioDashboard.totalRealizedCny) }}
-            </span>
-          </div>
-          <div v-if="portfolioDashboard.dailyPnlCny != null">
-            <small>最新交易日单日盈亏</small>
-            <strong :class="portfolioDashboard.dailyPnlCny >= 0 ? 'pnl-up' : 'pnl-down'">
-              {{ portfolioDashboard.dailyPnlCny >= 0 ? '+' : '' }}¥{{ amountFormat.format(portfolioDashboard.dailyPnlCny) }}
-            </strong>
-          </div>
-          <div v-if="portfolioDashboard.xirrPct != null || portfolioDashboard.xirrStatus === 'too_short' || portfolioDashboard.xirrStatus === 'incomplete'">
-            <small>实盘年化收益率（XIRR）</small>
-            <template v-if="portfolioDashboard.xirrPct != null">
-              <strong :class="portfolioDashboard.xirrPct >= 0 ? 'pnl-up' : 'pnl-down'">
-                {{ portfolioDashboard.xirrPct >= 0 ? '+' : '' }}{{ portfolioDashboard.xirrPct.toFixed(2) }}%
-              </strong>
-              <span v-if="portfolioDashboard.xirrShortSpan" class="sub">
-                已持仓 {{ portfolioDashboard.xirrSpanDays }} 天<template v-if="portfolioDashboard.xirrWeightedDays != null">（资金均持约 {{ portfolioDashboard.xirrWeightedDays }} 天）</template>· 短期年化仅供参考
-              </span>
-              <span v-else-if="portfolioDashboard.xirrSpanDays != null" class="sub">
-                已持仓 {{ portfolioDashboard.xirrSpanDays }} 天
-              </span>
-            </template>
-            <template v-else-if="portfolioDashboard.xirrStatus === 'too_short'">
-              <strong class="plans-muted">持仓满 30 天后展示</strong>
-              <span class="sub">
-                当前仅持仓 {{ portfolioDashboard.xirrSpanDays }} 天<template v-if="portfolioDashboard.xirrWeightedDays != null">（均持约 {{ portfolioDashboard.xirrWeightedDays }} 天）</template>，短期年化易放大失真
-              </span>
-            </template>
-            <template v-else-if="portfolioDashboard.xirrStatus === 'incomplete'">
-              <strong class="plans-muted">需加载全部记录</strong>
-              <span class="sub">历史打卡未全部加载，暂不估算年化</span>
-            </template>
-          </div>
-        </div>
-
-        <div v-if="portfolioDashboard.holdings.length" class="plans-holdings">
-          <div v-for="item in portfolioDashboard.holdings" :key="`${item.planId}:${item.symbol}`" class="plans-holding-row">
-            <div class="plans-holding-head">
-              <span><strong>{{ item.symbol }}</strong> <span class="sub">占比 {{ item.weightPct.toFixed(1) }}%</span></span>
-              <span class="plans-ledger-line">
-                <template v-if="item.marketValue != null">
-                  {{ amountFormat.format(item.marketValue) }} {{ item.currency }}
-                </template>
-                <strong v-if="item.unrealized != null" :class="item.unrealized >= 0 ? 'pnl-up' : 'pnl-down'">
-                  · {{ item.unrealized >= 0 ? '+' : '' }}{{ amountFormat.format(item.unrealized) }}
-                  <template v-if="item.returnPct != null">({{ item.returnPct >= 0 ? '+' : '' }}{{ item.returnPct.toFixed(2) }}%)</template>
-                </strong>
-                <span v-if="item.realized !== 0" class="sub">
-                  · 已落袋 {{ item.realized >= 0 ? '+' : '' }}{{ amountFormat.format(item.realized) }}
-                </span>
-              </span>
-            </div>
-            <div class="plans-bar-track" aria-hidden="true">
-              <div class="plans-bar-fill" :style="{ width: `${Math.min(100, Math.max(2, item.weightPct))}%` }"></div>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="portfolioDashboard.equitySeries.length" class="plans-equity-chart">
-          <QuoteChart :series="portfolioDashboard.equitySeries" label="实盘累计净投入与估算总市值走势" axis-title="账户金额" currency="CNY" />
-        </div>
+        <PlanPerformance :portfolio-dashboard="portfolioDashboard" />
       </section>
 
       <section class="plans-panel" aria-labelledby="plans-list-title">
@@ -1972,6 +1746,8 @@ onMounted(() => {
         </template>
       </section>
 
+      <BackupPanel @restored="loadPlans()" />
+
       <section class="plans-panel" aria-labelledby="bark-title">
         <h2 id="bark-title">通知渠道</h2>
         <p>
@@ -1988,6 +1764,7 @@ onMounted(() => {
   </main>
 </template>
 
+<style scoped src="./plan-performance.css"></style>
 <style scoped>
 .plans-page { max-width: 760px; }
 .plans-page h2 { font-size: 17px; margin: 0 0 12px; }
@@ -2000,14 +1777,7 @@ onMounted(() => {
   padding: 16px;
   margin-top: 16px;
 }
-.plans-overview {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 12px;
-}
-.plans-overview small, .plans-overview strong { display: block; }
-.plans-overview small { color: var(--text-secondary); font-size: 12px; }
-.plans-overview strong { margin-top: 4px; font: 600 15px var(--font-mono); }
+
 .plans-panel article { border-top: 1px solid var(--border); padding: 14px 0; }
 .plans-panel article:last-child { padding-bottom: 0; }
 .plans-panel p { margin: 8px 0; }
@@ -2028,11 +1798,7 @@ onMounted(() => {
 }
 .plans-badge { color: var(--text-secondary); font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
 .plans-badge-sell { color: #b64c45; border-color: rgba(182, 76, 69, 0.45); margin-right: 4px; }
-.plans-holdings { display: grid; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
-.plans-holding-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 13px; margin-bottom: 4px; }
-.plans-bar-track { height: 6px; border-radius: 999px; background: var(--gridline); overflow: hidden; }
-.plans-bar-fill { height: 100%; border-radius: 999px; background: var(--series-1); }
-.plans-equity-chart { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+
 .plans-dip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 12px; font-size: 13px; }
 .plans-check-inline { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .plans-mini-input {
@@ -2199,10 +1965,7 @@ onMounted(() => {
   color: var(--page);
   border-color: var(--text-primary);
 }
-.plans-ledger-line { font-variant-numeric: tabular-nums; }
-.pnl-up { color: #28754f; }
-.pnl-down { color: #b64c45; }
-.plans-muted { color: var(--text-secondary); }
+
 .plans-checkin-form {
   margin-top: 10px;
   padding: 10px;

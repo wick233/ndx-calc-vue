@@ -1,0 +1,12 @@
+.plans-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+.plans-overview small, .plans-overview strong { display: block; }
+.plans-overview small { color: var(--text-secondary); font-size: 12px; }
+.plans-overview strong { margin-top: 4px; font: 600 15px var(--font-mono); }
+.plans-ledger-line { font-variant-numeric: tabular-nums; }
+.pnl-up { color: #28754f; }
+.pnl-down { color: #b64c45; }
+.plans-muted { color: var(--text-secondary); }

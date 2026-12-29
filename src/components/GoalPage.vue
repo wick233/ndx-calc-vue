@@ -1,8 +1,10 @@
 <script setup>
+import { fxObservation, latestQuote } from '../data/market-service.js';
+const fxSnapshot = fxObservation(window.FX_DATA);
 import { computed, onMounted, ref, watch } from 'vue';
 import { fundPresets } from '../data/fund-disclosures.js';
 import { toMonthlyEquivalent } from '../core/plan-projection.js';
-import { computePortfolioDashboard, latestUsdCnyRate } from '../core/portfolio-stats.js';
+import { computePortfolioDashboard } from '../core/portfolio-stats.js';
 import {
   DEFAULT_GOAL,
   computeAllocationBreakdown,
@@ -14,6 +16,9 @@ import {
 } from '../core/goal-calc.js';
 import { useTheme } from '../core/theme.js';
 import GoalProjectionChart from './GoalProjectionChart.vue';
+import GoalRisk from './GoalRisk.vue';
+import GoalTrack from './GoalTrack.vue';
+import ReturnGuide from './ReturnGuide.vue';
 
 const { toggleLabel, toggleTheme } = useTheme();
 const endpoint = '/api/plans';
@@ -30,6 +35,7 @@ const syncError = ref('');
 const saving = ref(false);
 const saveTimer = ref(null);
 const loadedFromCloud = ref(false);
+const goalChecked = ref(false);
 const initialGoal = { ...goal.value };
 let hydrating = false;
 let queuedSave = false;
@@ -43,7 +49,7 @@ const executions = ref([]);
 const executionSummary = ref([]);
 const executionCashflows = ref(null);
 const quotesBySymbol = ref({});
-const fxRate = ref(7.2);
+const fxRate = ref(fxSnapshot.rate);
 
 function isCnFund(symbol) {
   return /^\d{6}$/.test(String(symbol || '').trim());
@@ -185,45 +191,13 @@ function onNdxWeightInput(event) {
   goal.value = normalizeGoalConfig({ ...goal.value, ndxWeightPct: ndx, spxWeightPct: 100 - ndx });
 }
 
-async function fetchFxRate() {
-  try {
-    const res = await fetch('/fx-data.js');
-    if (!res.ok) return;
-    const text = await res.text();
-    const match = text.match(/closes\s*:\s*\[([^\]]+)\]/);
-    if (!match) return;
-    const closes = match[1].split(',').map(s => Number(s.trim())).filter(Number.isFinite);
-    const rate = latestUsdCnyRate({ closes });
-    if (rate > 0) fxRate.value = rate;
-  } catch { /* keep default 7.2 */ }
-}
-
 async function fetchQuote(symbol) {
-  if (isCnFund(symbol)) {
-    try {
-      const res = await fetch(`${endpoint}/fund-nav/${encodeURIComponent(symbol)}`, { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      const price = Number(data?.price);
-      if (Number.isFinite(price) && price > 0) {
-        quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: { price, date: data.date || '' } };
-      }
-    } catch { /* ignore */ }
-    return;
-  }
-  if (!isUsTicker(symbol)) return;
+  if (!isCnFund(symbol) && !isUsTicker(symbol)) return null;
   try {
-    const res = await fetch(`/api/top100/stock/${encodeURIComponent(symbol)}?range=1wk&interval=1d`);
-    if (!res.ok) return;
-    const data = await res.json();
-    const valid = (data?.bars || [])
-      .map(b => ({ date: b?.[0] || '', close: Number(b?.[2]) }))
-      .filter(r => Number.isFinite(r.close) && r.close > 0);
-    if (!valid.length) return;
-    const latest = valid[valid.length - 1];
-    const prev = valid.length >= 2 ? valid[valid.length - 2].close : null;
-    quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: { price: latest.close, prevClose: prev, date: latest.date } };
-  } catch { /* ignore */ }
+    const quote = await latestQuote(symbol, isCnFund(symbol));
+    if (quote) quotesBySymbol.value = { ...quotesBySymbol.value, [symbol]: quote };
+    return quote;
+  } catch { return null; }
 }
 
 async function loadCloudData() {
@@ -283,6 +257,8 @@ async function loadCloudData() {
     }
   } catch {
     authState.value = 'guest';
+  } finally {
+    goalChecked.value = true;
   }
 }
 
@@ -340,7 +316,6 @@ watch(goal, (next) => {
 
 onMounted(() => {
   document.title = '退休目标 · 收益追踪';
-  fetchFxRate();
   loadCloudData();
 });
 </script>
@@ -443,7 +418,7 @@ onMounted(() => {
     <section v-if="usingLiveData && portfolioDashboard.hasValuation" class="goal-panel" aria-labelledby="goal-live-pnl-title">
       <div class="goal-panel-head">
         <h2 id="goal-live-pnl-title">实盘收益 vs 目标对照</h2>
-        <span class="sub">参考汇率 1 USD ≈ ¥{{ fxRate.toFixed(2) }} · <a href="/plans">查看打卡明细 →</a></span>
+        <span class="sub">参考汇率 1 USD ≈ ¥{{ fxRate.toFixed(2) }}（{{ fxSnapshot.label }}） · <a href="/plans">查看打卡明细 →</a></span>
       </div>
       <div class="goal-kpis">
         <div class="goal-kpi">
@@ -483,14 +458,15 @@ onMounted(() => {
           <strong v-else class="sub">
             {{ portfolioDashboard.xirrStatus === 'too_short' ? '持仓满 30 天展示' : portfolioDashboard.xirrStatus === 'incomplete' ? '需全部打卡记录' : '暂无' }}
           </strong>
-          <span class="sub">与预设净年化 {{ goalSummary.effectiveNetRatePct.toFixed(2) }}% 对照</span>
+          <span class="sub">未扣通胀，不宜直接对比实际净年化</span>
         </div>
       </div>
 
+      <ReturnGuide view="plans" />
       <div v-if="monthlyBarChart" class="goal-chart-block">
         <div class="goal-panel-head">
           <h3>近 {{ monthlyBarChart.bars.length }} 个月盈亏估算（虚线为 ¥{{ moneyFmt.format(monthlyBarChart.target) }} 目标）</h3>
-          <span class="sub">按月成交价与最新价估算，权益资产单月波动属正常现象。</span>
+          <span class="sub">仅以已加载的打卡成交价代替历史月末价，当月用当前估值；缺失记录或报价会造成偏差，并非实际月收益。</span>
         </div>
         <svg class="goal-svg" :viewBox="`0 0 ${monthlyBarChart.W} ${monthlyBarChart.H}`" role="img" aria-label="月度盈亏柱状图">
           <line :x1="monthlyBarChart.pad.left" :x2="monthlyBarChart.W - monthlyBarChart.pad.right" :y1="monthlyBarChart.zeroY" :y2="monthlyBarChart.zeroY" class="axis-line" />
@@ -505,6 +481,9 @@ onMounted(() => {
         </svg>
       </div>
     </section>
+
+    <GoalTrack v-if="usingLiveData" :ready="goalChecked" :dashboard="portfolioDashboard" :summary="goalSummary" :fx="fxSnapshot" />
+    <p v-else-if="authState !== 'loading'" class="sub">实际持仓 vs 计划资产：登录并切换到实盘模式后可在本机按月记录。模拟本金不会写入实际曲线。</p>
 
     <div class="goal-grid">
       <section class="goal-panel" aria-labelledby="goal-settings-title">
@@ -638,6 +617,7 @@ onMounted(() => {
       </section>
     </div>
 
+    <GoalRisk :summary="goalSummary" />
     <GoalProjectionChart
       v-if="goalSummary.projectionPoints.length"
       :points="goalSummary.projectionPoints"

@@ -1,4 +1,6 @@
 <script setup>
+import ReturnGuide from './ReturnGuide.vue';
+import { stockHistory } from '../data/market-service.js';
 import { computed, onMounted, ref, shallowRef } from 'vue';
 import QuoteChart from './QuoteChart.vue';
 import { compareQqqFrequencies, qqqCloseHistory, shiftMonth } from '../core/qqq-frequency.js';
@@ -91,9 +93,7 @@ async function load(nextSymbol = symbol.value, syncUrl = true) {
   formError.value = '';
   result.value = null;
   try {
-    const response = await fetch(`/api/top100/stock/${encodeURIComponent(ticker)}?range=5y&interval=1d`, { signal: AbortSignal.timeout(15000) });
-    if (!response.ok) throw new Error();
-    history.value = qqqCloseHistory(await response.json(), ticker);
+    history.value = qqqCloseHistory(await stockHistory(ticker, '5y', '1d'), ticker);
     start.value = history.value.defaultStart;
     end.value = history.value.maxMonth;
     calculate();
@@ -166,6 +166,7 @@ onMounted(() => {
     <section v-if="result" class="frequency-panel" aria-labelledby="frequency-results">
       <div class="frequency-result-head">
         <h2 id="frequency-results">回测结果</h2>
+        <ReturnGuide view="frequency" />
         <a class="btn" :href="`/plans?symbol=${encodeURIComponent(symbol)}#plans-form-title`" style="text-decoration:none" @click="preparePlanDraft">按 {{ symbol }} 设为定投提醒 →</a>
       </div>
       <p class="note">

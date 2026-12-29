@@ -1,17 +1,11 @@
+import { fxObservation } from '../data/market-service.js';
+
 const DAY_MS = 86_400_000;
 export const XIRR_MIN_SPAN_DAYS = 30;
 export const XIRR_SHORT_SPAN_DAYS = 90;
 export const XIRR_SHORT_WEIGHTED_DAYS = 45;
 
-export function latestUsdCnyRate(fxData) {
-  const closes = fxData?.closes;
-  if (Array.isArray(closes)) {
-    for (let i = closes.length - 1; i >= 0; i--) {
-      if (Number.isFinite(closes[i]) && closes[i] > 1 && closes[i] < 20) return closes[i];
-    }
-  }
-  return 7.2;
-}
+export function latestUsdCnyRate(fxData) { return fxObservation(fxData).rate; }
 
 /**
  * Computes money-weighted annualized return (XIRR) for irregular cashflows.

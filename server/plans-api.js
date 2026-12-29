@@ -1,4 +1,5 @@
 import { authConfigured, authenticate, completeLogin, endSession, plansOrigin, startLogin } from './plans-auth.js';
+import { exportBackup, importBackup } from './plans-backup.js';
 import { barkConfigured } from './bark.js';
 import { readExecutionSummaryAndCashflows } from './execution-summary.js';
 import { backfillPendingNavs, beijingDateParts, beijingDateToMs, fetchEastmoneyNavForDate, isCnFundCode, isValidYmd, resolveFundNavDate } from './fund-nav.js';
@@ -126,6 +127,14 @@ export async function handlePlans(request, env, deps = {}) {
     if (path === `${base}/logout` && method === 'POST') return await endSession(request, env);
     if (!await (deps.authenticate ?? authenticate)(request, env, now)) {
       return reply({ error: '请先登录', loginUrl: `${base}/login` }, 401);
+    }
+    if (path === `${base}/backup` && method === 'GET') return reply({ backup: await exportBackup(env, now) });
+    if (method === 'POST' && [`${base}/backup/preview`, `${base}/backup/confirm`].includes(path)) {
+      let input;
+      try { input = await readInput(request, 8 * 1024 * 1024); }
+      catch { return error('备份格式无效或超过 8 MiB', 400); }
+      const result = await importBackup(env, now, input, path.endsWith('/confirm'));
+      return result.error ? error(result.error, result.status) : reply(result);
     }
     if (path === base && method === 'GET') {
       const backfill = await backfillPendingNavs(db, now, deps.fetcher ?? fetch);

@@ -1,4 +1,8 @@
 import { absIndexOf, ymLabel, endAbs } from './core/calendar.js';
+import { bindChartPointer } from './calculator/chart-pointer.js';
+import { drawProjectionChart } from './calculator/projection-chart.js';
+import { axisFmt, mk, niceTicks, yuan } from './calculator/chart-utils.js';
+import { computeProjection, solveMon } from './core/calculator-projection.js';
 import { fxApply, buildMixData, runBacktest, btPath, btMixPath, backtestSpecificStart } from './core/backtest.js';
 import { NDX_START, NDX_END, NDX_CLOSE, SPX_START, SPX_END, SPX_CLOSE } from './data/fallback.js';
 import { buildMixPlanDraft, storePlanDraft, consumeCalcDraft } from './data/market-plan.js';
@@ -7,18 +11,7 @@ import { buildMixPlanDraft, storePlanDraft, consumeCalcDraft } from './data/mark
 export function mountCalculator() {
 
   /* ---------------- 数值格式 ---------------- */
-  function yuan(v) {
-    var s = v < 0 ? "-" : "", a = Math.abs(v);
-    if (a >= 1e8) return s + (a / 1e8).toFixed(2) + " 亿";
-    if (a >= 1e4) return s + (a / 1e4).toFixed(a >= 1e6 ? 0 : 1) + " 万";
-    return s + Math.round(a).toLocaleString("zh-CN") + " 元";
-  }
-  function axisFmt(v) {
-    var a = Math.abs(v);
-    if (a >= 1e8) return (v / 1e8).toFixed(1) + "亿";
-    if (a >= 1e4) return Math.round(v / 1e4) + "万";
-    return String(Math.round(v));
-  }
+
   // 概率类的百分比(拼进 innerHTML 用,所以尖括号是转义过的):不到 1% 但不是 0 时写「<1%」,
   // 免得出现「0%」后面却跟着「有 3 个窗口」;接近但没到 100% 同理
   function pctTxt(p) { return p > 0 && p < 1 ? "&lt;1%" : p > 99 && p < 100 ? "&gt;99%" : p.toFixed(0) + "%"; }
@@ -304,28 +297,7 @@ export function mountCalculator() {
       .filter(function (s) { return s.y >= 1; })
       .sort(function (a, b) { return a.y - b.y; });
   }
-  // （第 year 年的实际投入额由 compute 里的 baseAmt 统一计算，含递增）
-  function stageDesc(mon, yrs, st, gOn, g) {
-    if (!st.length && !gOn) return "";
-    var bounds = [1], parts = [], beyond = st.length && st[0].y > yrs;
-    st.forEach(function (s) { if (s.y >= 2) bounds.push(s.y); });
-    bounds.push(yrs + 1);
-    var amtOf = function (year) {
-      var amt = null, y0 = 1;
-      for (var i = 0; i < st.length; i++) { if (st[i].y <= year) { amt = st[i].amt; y0 = st[i].y; } else break; }
-      if (amt === null) { amt = mon; y0 = 1; }
-      return gOn && amt > 0 ? amt * Math.pow(1 + g, year - y0) : amt;
-    };
-    for (var i = 0; i < bounds.length - 1; i++) {
-      var a = bounds[i], b = bounds[i + 1] - 1;
-      if (b > yrs) b = yrs;
-      if (a > yrs) break;
-      var amt = amtOf(a);
-      parts.push("第 " + a + (b > a ? "–" + b + " 年" : " 年") + " " + (amt > 0 ? Math.round(amt).toLocaleString("zh-CN") + " 元/月" : "停投"));
-    }
-    return (gOn ? "每年 +" + (g * 100).toFixed(1) + "% ；" : "") +
-           "每月投入：" + parts.join("　→　") + (beyond ? "（有分段的起始年超出投资年限，暂不生效）" : "");
-  }
+
 
   /* ---- 分段行的 DOM ---- */
   var stageRows = document.getElementById("stage_rows"),
@@ -364,339 +336,24 @@ export function mountCalculator() {
     renderStageRows(); render(); saveState();
   });
 
-  function compute(monOv, trackMonths) {   // monOv:临时换一个「每月定投」来试算(目标反推用),不传就读输入框
-    var lump = readVal("lump"), mon = monOv != null ? monOv : monthlyContribution(),
-        yrs  = Math.round(readVal("yrs")),
-        stop0 = Math.round(readVal("stop")),      // 0 = 一直投到最后
-        spend = readVal("spend"),                 // 停投后每月支出
-        net  = (readVal("rate") - readVal("fee")) / 100,
-        // 「年化」按有效年利率理解：净 11% 就是一年整整长 11%，
-        // 而非名义 11%/12 逐月计（那样实际会变成 11.57%）
-        r    = Math.pow(1 + net, 1 / 12) - 1,
-        bank = Math.pow(1.015, 1 / 12) - 1,       // 货币基金 1.5% 作为对照
-        st   = stageList(),
-        gOn  = SIMPLE.growthOn.checked,
-        g    = Math.max(0, parseFloat(SIMPLE.growth.value) || 0) / 100,
-        infl = Math.max(0, parseFloat(SIMPLE.infl.value) || 0) / 100,
-        spendInfl = SIMPLE.spendInfl.checked && infl > 0 && spend > 0;
-    // 第 mi 个月（0 起）取多少：勾了「支出随通胀上调」，填的金额就是今天的购买力，
-    // 第 N 年每月实际取 支出 ×（1＋通胀率）^(N−1)
-    function spendAt(mi) {
-      return spendInfl ? spend * Math.pow(1 + infl, Math.floor(mi / 12)) : spend;
-    }
-
-    // 有效停投年份 = 「第几年停止定投」与「分段中最早投 0 的年份」里更早的那个。
-    // 「从第 y 年起投 0」＝投满第 y-1 年，换算成停投年份是 y-1，与停投控件的语义对齐
-    var stageStop = 0;
-    st.forEach(function (s) {
-      if (s.amt === 0) { var c = s.y - 1; if (!stageStop || c < stageStop) stageStop = c; }
-    });
-    var stop = stop0 > 0 && stageStop > 0 ? Math.min(stop0, stageStop) : (stop0 > 0 ? stop0 : stageStop);
-    var stopM = stop > 0 ? stop * 12 : Infinity;
-
-    // 第 y 年（1 起）的“基准”每月投入与起算年：分段覆盖的年份用段额（该段起始年起算），
-    // 否则用全局定投（第 1 年起算）。勾选递增时再乘 (1+g)^(y − 起算年)。
-    function baseAmt(year) {
-      var amt = null, y0 = 1;
-      for (var i = 0; i < st.length; i++) {
-        if (st[i].y <= year) { amt = st[i].amt; y0 = st[i].y; } else break;
-      }
-      if (amt === null) { amt = mon; y0 = 1; }
-      var v = gOn ? amt * Math.pow(1 + g, year - y0) : amt;
-      return v;
-    }
-    // 第 mi 个月（0 起）的投入；过停投点后为 0
-    function payAt(mi) {
-      var year = Math.floor(mi / 12) + 1;
-      if (mi >= stopM) return 0;
-      return baseAmt(year);
-    }
-    // 对照组「若不停投」：按期间最高段额、同样递增，全程投，保证对照组投入 ≥ 实际
-    var contBase = mon, contY0 = 1;
-    st.forEach(function (s) { if (s.amt > contBase) { contBase = s.amt; contY0 = s.y; } });
-    function contAt(mi) {
-      var year = Math.floor(mi / 12) + 1;
-      return gOn ? contBase * Math.pow(1 + g, year - contY0) : contBase;
-    }
-
-    var bal = lump, prin = lump, bbal = lump,
-        cbal = lump, cprin = lump,               // 对照组：一直投不停、也不支取
-        drawn = 0, depleteM = 0,
-        mi = 0, pts = [];
-    var startAbs = absIndexOf(SIMPLE.start.value);
-    pts.push({ y: 0, prin: prin, val: bal, bank: bbal, cont: cbal,
-               inYear: lump, drawn: 0, outYear: 0 });
-    var monthlyValues = trackMonths ? [bal] : null;
-
-    for (var y = 1; y <= yrs; y++) {
-      var paid = 0, took = 0;
-      for (var m = 0; m < 12; m++) {
-        var pay = payAt(mi);
-        bal  = bal  * (1 + r)    + pay;
-        bbal = bbal * (1 + bank) + pay;
-        prin += pay; paid += pay;
-
-        if (stop > 0 && mi >= stopM && spend > 0) {
-          var sp = spendAt(mi), take = Math.min(sp, bal);   // 余额不足时只能取出剩下的
-          bal -= take; bbal = Math.max(0, bbal - sp);
-          drawn += take; took += take;
-          if (bal <= 0 && !depleteM) depleteM = mi + 1;   // 记录耗尽的月份
-        }
-        if (monthlyValues) monthlyValues.push(bal);
-        var cpay = contAt(mi);
-        cbal = cbal * (1 + r) + cpay; cprin += cpay;
-        mi++;
-      }
-      pts.push({ y: y, prin: prin, val: bal, bank: bbal, cont: cbal,
-                 inYear: paid, drawn: drawn, outYear: took });
-    }
-
-    // 停投时点的市值决定了「每月能取多少而本金不减」。
-    // 注意要用真实月利率 r，不能用 net/12——后者高估月收益（11% 年化下每月差 500 元）
-    var atStop = stop > 0 && stop <= yrs ? pts[stop].val : 0;
-    return { pts: pts, monthlyValues: monthlyValues, yrs: yrs, net: net, mrate: r, lump: lump, mon: mon,
-             stop: stop, spend: spend, contPrin: cprin, drawn: drawn,
-             depleteM: depleteM, sustain: atStop * r,
-             payAt: payAt, startAbs: startAbs, infl: infl,
-             spendAt: spendAt, spendInfl: spendInfl,
-             growthOn: gOn, growth: g,
-             bankM: bank, tp: tpRule(), dipBuy: dipRule(),             // 历史回测的止盈与回撤加仓对照
-             stDesc: stageDesc(mon, yrs, st, gOn, g) };
+  function compute(monOv, trackMonths) {
+    return computeProjection({
+      lump: readVal('lump'), mon: monOv ?? monthlyContribution(),
+      yrs: Math.round(readVal('yrs')), stop: Math.round(readVal('stop')),
+      spend: readVal('spend'), net: (readVal('rate') - readVal('fee')) / 100,
+      stages: stageList(), growthOn: SIMPLE.growthOn.checked,
+      growth: Math.max(0, parseFloat(SIMPLE.growth.value) || 0) / 100,
+      infl: Math.max(0, parseFloat(SIMPLE.infl.value) || 0) / 100,
+      spendInfl: SIMPLE.spendInfl.checked, startAbs: absIndexOf(SIMPLE.start.value),
+      tp: tpRule(), dipBuy: dipRule(),
+    }, trackMonths);
   }
 
   /* ---------------- 图表 ---------------- */
-  var SVG = "http://www.w3.org/2000/svg";
-  function mk(tag, attrs) {
-    var n = document.createElementNS(SVG, tag);
-    for (var k in attrs) n.setAttribute(k, attrs[k]);
-    return n;
-  }
-  function niceTicks(max) {
-    if (max <= 0) return [0, 1];
-    var raw = max / 5, mag = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / mag;
-    var step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
-    // 顶端刻度必须 >= 最大值。此前循环停在 max 以下，ymax 比数据还小，
-    // 曲线就会冲出画布顶部被裁掉（116 万配 100 万的刻度顶）
-    var top = Math.ceil(max / step) * step, out = [];
-    for (var v = 0; v <= top + step * 0.001; v += step) out.push(v);
-    return out;
-  }
-
-  var svg = document.getElementById("svg"),
-      cbox = document.getElementById("cbox"),
-      tip = document.getElementById("tip"),
-      hot = null, geom = null;
-
+  const cbox = document.getElementById('cbox');
+  const chartElements = { cbox, svg: document.getElementById('svg'), tip: document.getElementById('tip') };
   function drawChart(d) {
-    while (svg.firstChild) svg.removeChild(svg.firstChild);
-
-    var W = Math.max(260, cbox.clientWidth || 700),
-        PLOT_H = 300,                            // 固定像素高度，不随宽度缩水
-        // 右边给端点标注留出宽度，底部同时容纳 x 轴文字带
-        M = { t: 30, r: 20, b: 34, l: 60 },
-        H = PLOT_H + M.t + M.b,
-        iw = W - M.l - M.r, ih = PLOT_H;
-
-    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
-    svg.setAttribute("width", W); svg.setAttribute("height", H);
-
-    var pts = d.pts;
-    var top = 0;
-    pts.forEach(function (p) { top = Math.max(top, p.val, p.prin); });
-    if (lockedPlanA && lockedPlanA.pts) {
-      lockedPlanA.pts.forEach(function (p) { if (p.y <= d.yrs) top = Math.max(top, p.val); });
-    }
-    var ticks = niceTicks(top || 1), ymax = ticks[ticks.length - 1] || 1;
-
-    var X = function (y) { return M.l + (d.yrs ? y / d.yrs * iw : 0); };
-    var Y = function (v) { return M.t + ih - (v / ymax) * ih; };
-
-    // 网格线（实线细线，比表面深一档）
-    ticks.forEach(function (t) {
-      svg.appendChild(mk("line", { x1: M.l, x2: M.l + iw, y1: Y(t), y2: Y(t),
-        stroke: "var(--gridline)", "stroke-width": 1 }));
-      var lb = mk("text", { x: M.l - 9, y: Y(t) + 4, "text-anchor": "end",
-        fill: "var(--text-muted)", "font-size": 11, "font-variant-numeric": "tabular-nums" });
-      lb.textContent = axisFmt(t);
-      svg.appendChild(lb);
-    });
-
-    // x 轴刻度密度跟着可用宽度走，窄屏才不会把年份挤成一团
-    // 有起始年月时显示真实年份(2026、2027…)，否则显示第 N 年
-    var stepX = Math.max(1, Math.ceil(d.yrs / Math.max(3, Math.floor(iw / 46))));
-    var y0 = d.startAbs != null ? Math.floor(d.startAbs / 12) : null;
-    for (var y = 0; y <= d.yrs; y += stepX) {
-      var xt = mk("text", { x: X(y), y: M.t + ih + 19, "text-anchor": "middle",
-        fill: "var(--text-muted)", "font-size": 11, "font-variant-numeric": "tabular-nums" });
-      xt.textContent = y0 != null ? String(y0 + y) : y + "年";
-      svg.appendChild(xt);
-    }
-    svg.appendChild(mk("line", { x1: M.l, x2: M.l + iw, y1: Y(0), y2: Y(0),
-      stroke: "var(--baseline)", "stroke-width": 1 }));
-
-    // 停投标记：属于图表 chrome，用中性色，不占categorical色位
-    if (d.stop > 0 && d.stop < d.yrs) {
-      var xs = X(d.stop), txt = d.spend > 0 ? "停投取用" : "停投";
-      svg.appendChild(mk("line", { x1: xs, x2: xs, y1: M.t, y2: M.t + ih,
-        stroke: "var(--baseline)", "stroke-width": 1 }));
-      var right = xs + 5 + txt.length * 11 <= M.l + iw;   // 靠近右缘就改成朝左标注
-      var sl = mk("text", { x: xs + (right ? 5 : -5), y: M.t + 11,
-        "text-anchor": right ? "start" : "end",
-        fill: "var(--text-muted)", "font-size": 11 });
-      sl.textContent = txt;
-      svg.appendChild(sl);
-    }
-
-    function path(sel) {
-      return pts.map(function (p, i) { return (i ? "L" : "M") + X(p.y) + " " + Y(sel(p)); }).join(" ");
-    }
-    var prinLine = path(function (p) { return p.prin; }),
-        valLine  = path(function (p) { return p.val; });
-
-    // 本金面积（底层填充）
-    svg.appendChild(mk("path", {
-      d: prinLine + " L" + X(d.yrs) + " " + Y(0) + " L" + X(0) + " " + Y(0) + " Z",
-      fill: "var(--series-1)", "fill-opacity": 0.18
-    }));
-    // 收益区间 = 两条曲线之间；正负皆可正确成形
-    var rev = pts.slice().reverse().map(function (p, i) {
-      return (i ? "L" : "L") + X(p.y) + " " + Y(p.prin);
-    }).join(" ");
-    svg.appendChild(mk("path", {
-      d: valLine + " " + rev + " Z", fill: "var(--series-2)", "fill-opacity": 0.16
-    }));
-
-    // 本金上沿：2px 表面色描边形成填充之间的间隙，再压 1.5px 本色线
-    svg.appendChild(mk("path", { d: prinLine, fill: "none", stroke: "var(--surface-1)", "stroke-width": 4 }));
-    svg.appendChild(mk("path", { d: prinLine, fill: "none", stroke: "var(--series-1)", "stroke-width": 1.5 }));
-    // 市值线（主线，2px）
-    svg.appendChild(mk("path", { d: valLine, fill: "none", stroke: "var(--series-2)",
-      "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
-
-    // 对照方案 A 虚线（锁定后叠加显示）
-    if (lockedPlanA && lockedPlanA.pts && lockedPlanA.pts.length) {
-      var aPts = lockedPlanA.pts.filter(function (p) { return p.y <= d.yrs; });
-      if (aPts.length >= 2) {
-        var aLine = aPts.map(function (p, i) { return (i ? "L" : "M") + X(p.y) + " " + Y(p.val); }).join(" ");
-        svg.appendChild(mk("path", { d: aLine, fill: "none", stroke: "var(--scenario-best)",
-          "stroke-width": 2, "stroke-dasharray": "6 4", "stroke-linejoin": "round" }));
-      }
-    }
-
-    // 端点直接标注（仅端点）。两条线可能重合，标签要先拉开间距，
-    // 再把这一对作为整体平移进绘图区——先夹取会把刚拉开的间距又压回去
-    var last = pts[pts.length - 1],
-        yv = Y(last.val), yp = Y(last.prin),
-        lo = M.t - 2, hi = M.t + ih - 5,
-        valAbove = yv <= yp,
-        up = (valAbove ? yv : yp) - 11,
-        dn = (valAbove ? yp : yv) + 19;
-    if (dn - up < 24) { var mid = (up + dn) / 2; up = mid - 12; dn = mid + 12; }
-    if (up < lo) { dn += lo - up; up = lo; }        // 整体下移
-    if (dn > hi) { up -= dn - hi; dn = hi; }        // 整体上移
-    if (up < lo) up = lo;
-
-    [[last.val, "var(--series-2)", yv, valAbove ? up : dn],
-     [last.prin, "var(--series-1)", yp, valAbove ? dn : up]].forEach(function (a) {
-      svg.appendChild(mk("circle", { cx: X(last.y), cy: a[2], r: 4.5,
-        fill: a[1], stroke: "var(--surface-1)", "stroke-width": 2 }));
-      var t = mk("text", { x: X(last.y) - 9, y: a[3], "text-anchor": "end",
-        fill: a[1], "font-size": 12, "font-weight": 600 });
-      t.textContent = yuan(a[0]);
-      svg.appendChild(t);
-    });
-
-    // 悬停层：整条纵带都是命中区，远大于标记本身
-    hot = mk("g", {});
-    var cross = mk("line", { y1: M.t, y2: M.t + ih, stroke: "var(--baseline)",
-      "stroke-width": 1, opacity: 0 });
-    hot.appendChild(cross);
-    var dot1 = mk("circle", { r: 5, fill: "var(--series-2)", stroke: "var(--surface-1)", "stroke-width": 2, opacity: 0 });
-    var dot2 = mk("circle", { r: 5, fill: "var(--series-1)", stroke: "var(--surface-1)", "stroke-width": 2, opacity: 0 });
-    hot.appendChild(dot1); hot.appendChild(dot2);
-    var rect = mk("rect", { x: M.l, y: M.t, width: iw, height: ih, fill: "transparent" });
-    hot.appendChild(rect);
-    svg.appendChild(hot);
-
-    geom = { X: X, Y: Y, pts: pts, M: M, iw: iw, ih: ih, W: W, net: d.net, mrate: d.mrate, mon: d.mon,
-             stop: d.stop, spend: d.spend, spendAt: d.spendAt, startAbs: d.startAbs,
-             cross: cross, dot1: dot1, dot2: dot2, rect: rect };
-    bindHover();
-  }
-
-  function bindHover() {
-    var g = geom;
-    function show(evt) {
-      var box = svg.getBoundingClientRect(),
-          px = (evt.clientX - box.left) * (g.W / box.width),
-          frac = (px - g.M.l) / g.iw,
-          i = Math.round(frac * (g.pts.length - 1));
-      i = Math.min(g.pts.length - 1, Math.max(0, i));
-      var p = g.pts[i], x = g.X(p.y);
-
-      g.cross.setAttribute("x1", x); g.cross.setAttribute("x2", x); g.cross.setAttribute("opacity", 1);
-      g.dot1.setAttribute("cx", x); g.dot1.setAttribute("cy", g.Y(p.val)); g.dot1.setAttribute("opacity", 1);
-      g.dot2.setAttribute("cx", x); g.dot2.setAttribute("cy", g.Y(p.prin)); g.dot2.setAttribute("opacity", 1);
-
-      // 停止追加本金后，这笔钱靠自身收益率一年能挣多少。
-      // 已经过了停投点的话，这就不是假设，而是实际的年收益了
-      // （yearIn 用该年实际投入——分段定投下每年的投入可能不同）
-      var annual = p.val * g.net, monthly = p.val * g.mrate, yearIn = p.inYear,
-          stopped = g.stop > 0 && p.y >= g.stop,
-          spending = stopped && g.spend > 0,
-          flag = "", extra = "";
-
-      if (spending) {
-        // 收益覆不覆盖得住支出，决定账户是永续还是被吃空——按月对按月比
-        // （支出随通胀上调时，比的是这个时点之后那个月要取的金额）
-        var sp = g.spendAt(p.y * 12);
-        extra = '<div class="r"><span class="lb">累计取出</span><b>' + yuan(p.drawn) + "</b></div>";
-        flag = sp <= monthly
-          ? '<div class="flag">每月取 ' + yuan(sp) + " 在收益之内，本金不减</div>"
-          : '<div class="flag down">每月缺 ' + yuan(sp - monthly) + "，差额在吃本金</div>";
-      } else if (!stopped && yearIn > 0 && annual > yearIn) {
-        flag = '<div class="flag">已超过你一年投入的 ' + yuan(yearIn) + " —— 钱挣的比你投的多了</div>";
-      }
-
-      var yLbl = g.startAbs != null ? "（" + ymLabel(g.startAbs, p.y * 12 - 1) + "）" : "";
-      tip.innerHTML =
-        '<div class="t">第 ' + p.y + ' 年' + (p.y > 0 ? yLbl : "") +
-        (spending ? "（取用中）" : stopped ? "（已停投）" : "") + '</div>' +
-        '<div class="r"><span class="lb"><span class="swatch" style="background:var(--series-2)"></span>账户市值</span><b>' + yuan(p.val) + '</b></div>' +
-        '<div class="r"><span class="lb"><span class="swatch" style="background:var(--series-1)"></span>累计本金</span><b>' + yuan(p.prin) + '</b></div>' +
-        '<div class="r"><span class="lb">投资收益</span><b>' + yuan(p.val - p.prin + p.drawn) + '</b></div>' + extra +
-        '<div class="hr"></div>' +
-        '<div class="cap">' + (stopped ? "已停投，这就是实际收益" : "若此后不再投入本金") + '</div>' +
-        '<div class="r"><span class="lb">年收益</span><b>' + yuan(annual) + '</b></div>' +
-        '<div class="r"><span class="lb">每月可取</span><b>' + yuan(monthly) + "</b></div>" + flag;
-      tip.classList.add("on");
-
-      // 浮层变高了，纵向也要夹住，别掉出图表区
-      var scale = box.width / g.W, lx = x * scale + 14;
-      if (lx + tip.offsetWidth > box.width) lx = x * scale - tip.offsetWidth - 14;
-      tip.style.left = Math.max(0, lx) + "px";
-      tip.style.top = Math.max(0, Math.min(g.Y(p.val) * scale - 12,
-                                           box.height - tip.offsetHeight)) + "px";
-    }
-    function hide() {
-      tip.classList.remove("on");
-      g.cross.setAttribute("opacity", 0);
-      g.dot1.setAttribute("opacity", 0); g.dot2.setAttribute("opacity", 0);
-    }
-    // 统一使用 Pointer Events：触屏轻点/横向拖动看浮层，纵向滑屏交还给页面（配合 svg touch-action: pan-y）
-    var activePointer = null;
-    g.rect.addEventListener("pointerdown", function (e) {
-      activePointer = e.pointerId;
-      show(e);
-    });
-    g.rect.addEventListener("pointermove", function (e) {
-      if (e.pointerType === "mouse" || activePointer === e.pointerId) show(e);
-    });
-    g.rect.addEventListener("pointerup", function () { activePointer = null; });
-    g.rect.addEventListener("pointercancel", function () { activePointer = null; hide(); });
-    g.rect.addEventListener("pointerleave", function (e) {
-      if (e.pointerType === "mouse") hide();
-    });
+    drawProjectionChart(d, lockedPlanA, chartElements);
   }
 
   /* ---------------- 表格 / 回撤 / 概要 ---------------- */
@@ -870,19 +527,7 @@ export function mountCalculator() {
     var pts = compute(mon).pts;
     return pts[pts.length - 1].val;
   }
-  // 期末市值随「每月定投」只增不减,但不是处处成正比:设了停投后支出、投得太少时账户会在途中被取空,
-  // 期末一直是 0,过了某个金额才开始往上走。所以不按比例推,直接二分找「够到目标的最小金额」(整数元)。
-  // 返回 0 = 不用再投也够;null = 加到再多也够不到(每月定投对结果不起作用)。
-  function solveMon(goal) {
-    if (goalEndValue(0) >= goal) return 0;
-    var lo = 0, hi = 1000;                       // 始终保持 goalEndValue(lo) < goal <= goalEndValue(hi)
-    while (goalEndValue(hi) < goal) { lo = hi; hi *= 2; if (hi > 1e9) return null; }
-    while (hi - lo > 1) {
-      var mid = Math.floor((lo + hi) / 2);
-      if (goalEndValue(mid) >= goal) hi = mid; else lo = mid;
-    }
-    return hi;
-  }
+
   var goalAmt = 0, goalMon = null, goalOut = document.getElementById("goalout"), goalBtn = document.getElementById("b_goal");
   var goalBaseText = "";
   function drawGoal(d) {
@@ -908,7 +553,7 @@ export function mountCalculator() {
       goalBaseText = "";
       goalOut.textContent = "→ 净月收益率需大于 0 才能反推";
     } else if (goal > 0) {
-      var m = solveMon(goal);
+      var m = solveMon(goal, goalEndValue);
       var monthlyValues = income > 0 && m != null && m * 12 / contribution.periods <= Number(el.mon.n.max) ? compute(m, true).monthlyValues : null;
       if (m === 0) {
         goalMon = 0;
@@ -1382,19 +1027,7 @@ export function mountCalculator() {
       btTip.style.left = left + "px"; btTip.style.top = M.t + "px";
     }
     function hide() { cross.setAttribute("opacity", 0); btTip.classList.remove("on"); }
-    var btActivePtr = null;
-    rect.addEventListener("pointerdown", function (e) {
-      btActivePtr = e.pointerId;
-      show(e.clientX);
-    });
-    rect.addEventListener("pointermove", function (e) {
-      if (e.pointerType === "mouse" || btActivePtr === e.pointerId) show(e.clientX);
-    });
-    rect.addEventListener("pointerup", function () { btActivePtr = null; });
-    rect.addEventListener("pointercancel", function () { btActivePtr = null; hide(); });
-    rect.addEventListener("pointerleave", function (e) {
-      if (e.pointerType === "mouse") hide();
-    });
+    bindChartPointer(rect, event => show(event.clientX), hide);
   }
 
   // 按历史行情反推:每月投多少,才有一半的历史窗口期末够到目标(精确到 50 元)。

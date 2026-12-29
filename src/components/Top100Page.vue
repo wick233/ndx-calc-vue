@@ -1,4 +1,5 @@
 <script setup>
+import ReturnGuide from './ReturnGuide.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import QuoteChart from './QuoteChart.vue';
 import { computePriceMetrics } from '../core/stock-metrics.js';
@@ -498,6 +499,7 @@ onMounted(async () => {
         </template>
       </section>
     </div>
+    <ReturnGuide view="market" />
     <footer class="top100-footer">行情数据来自公开数据源，仅供参考，不构成投资建议。</footer>
   </main>
 </template>

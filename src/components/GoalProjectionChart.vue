@@ -1,6 +1,7 @@
 <script setup>
 import { downloadCsv } from '../core/csv-export.js';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, ref } from 'vue';
+import { useChartInteraction, useChartWidth } from './useChartInteraction.js';
 
 const props = defineProps({
   points: { type: Array, required: true },
@@ -14,10 +15,7 @@ const props = defineProps({
 });
 
 const view = ref('chart');
-const boxRef = ref(null);
-const svgWidth = ref(720);
-const activeIdx = ref(null);
-let resizeObserver = null;
+const { frame: boxRef, width: svgWidth } = useChartWidth(720);
 
 const moneyFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
 const formatYuan = v => `¥${moneyFmt.format(Math.round(Number(v) || 0))}`;
@@ -222,50 +220,9 @@ const tableRows = computed(() => {
     });
 });
 
-function pickClosest(clientX) {
-  const g = geometry.value;
-  const pts = props.points || [];
-  if (!g || !pts.length || !boxRef.value) return;
-  const rect = boxRef.value.querySelector('svg')?.getBoundingClientRect();
-  if (!rect || !rect.width) return;
-  const relX = ((clientX - rect.left) / rect.width) * g.W;
-  let best = 0;
-  let bestDist = Infinity;
-  for (let i = 0; i < pts.length; i++) {
-    const dist = Math.abs(g.X(pts[i].monthOffset) - relX);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = i;
-    }
-  }
-  activeIdx.value = best;
-}
-
-function onPointerMove(event) {
-  pickClosest(event.clientX);
-}
-function onPointerLeave() {
-  activeIdx.value = null;
-}
-function onKeyDown(event) {
-  const pts = props.points || [];
-  if (!pts.length) return;
-  if (event.key === 'ArrowRight') {
-    event.preventDefault();
-    activeIdx.value = activeIdx.value == null ? 0 : Math.min(pts.length - 1, activeIdx.value + 1);
-  } else if (event.key === 'ArrowLeft') {
-    event.preventDefault();
-    activeIdx.value = activeIdx.value == null ? pts.length - 1 : Math.max(0, activeIdx.value - 1);
-  } else if (event.key === 'Home') {
-    event.preventDefault();
-    activeIdx.value = 0;
-  } else if (event.key === 'End') {
-    event.preventDefault();
-    activeIdx.value = pts.length - 1;
-  } else if (event.key === 'Escape') {
-    activeIdx.value = null;
-  }
-}
+const { activeIndex: activeIdx, events } = useChartInteraction(
+  () => props.points, point => geometry.value.X(point.monthOffset),
+);
 
 function exportCsv() {
   const headers = ['年份', '第N年', '累计本金', '投资收益', '预计总资产', '可持续月收益', '目标完成度(%)'];
@@ -290,21 +247,6 @@ function exportCsv() {
   downloadCsv('goal-projection.csv', rows, '\n');
 }
 
-function measureWidth() {
-  const w = Math.round(boxRef.value?.clientWidth || 0);
-  if (w > 0) svgWidth.value = w;
-}
-
-onMounted(() => {
-  measureWidth();
-  if (typeof ResizeObserver !== 'undefined' && boxRef.value) {
-    resizeObserver = new ResizeObserver(measureWidth);
-    resizeObserver.observe(boxRef.value);
-  }
-});
-onBeforeUnmount(() => {
-  resizeObserver?.disconnect();
-});
 </script>
 
 <template>
@@ -338,10 +280,7 @@ onBeforeUnmount(() => {
             role="img"
             tabindex="0"
             aria-label="资产增长预测与目标线图表"
-            @pointermove="onPointerMove"
-            @pointerdown="onPointerMove"
-            @pointerleave="onPointerLeave"
-            @keydown="onKeyDown"
+            v-on="events"
           >
             <!-- Y gridlines & ticks -->
             <g v-for="tick in geometry.ticks" :key="tick">
@@ -468,6 +407,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+svg { touch-action: pan-y; }
 .goal-panel { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); padding: clamp(14px, 3vw, 22px); margin-bottom: 16px; }
 .goal-proj-head { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px; }
 .goal-proj-head h2 { margin: 0 0 4px; font-size: 18px; }

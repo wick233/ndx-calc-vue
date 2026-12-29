@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed } from 'vue';
+import { useChartInteraction, useChartWidth } from './useChartInteraction.js';
 import { computeMovingAverage } from '../core/index-chart.js';
 
 const props = defineProps({
@@ -16,10 +17,7 @@ const MA_COLORS = {
   200: '#22a184',
 };
 
-const width = ref(320);
-const frame = ref(null);
-const activeIndex = ref(null);
-const pointerY = ref(null);
+const { width, frame } = useChartWidth(320);
 const height = computed(() => width.value < 480 ? 270 : 360);
 
 const maSeries = computed(() => props.maPeriods
@@ -119,36 +117,9 @@ const areaPath = computed(() => {
   return `M ${firstX},${base} L ${segments} L ${lastX},${base} Z`;
 });
 
-function track(event) {
-  const bounds = event.currentTarget.getBoundingClientRect();
-  const localX = (event.clientX - bounds.left) * width.value / bounds.width;
-  pointerY.value = (event.clientY - bounds.top) * height.value / bounds.height;
-  activeIndex.value = props.bars.reduce((best, bar, index, list) =>
-    Math.abs(plot.value.x(bar.time) - localX) < Math.abs(plot.value.x(list[best].time) - localX) ? index : best, 0);
-}
-function onPointerLeave(event) {
-  if (event.pointerType !== 'touch') clearSelection();
-}
-function clearSelection() {
-  activeIndex.value = null;
-  pointerY.value = null;
-}
-function selectByKey(index) {
-  pointerY.value = null;
-  activeIndex.value = Math.min(props.bars.length - 1, Math.max(0, index));
-}
-function move(step) {
-  selectByKey((activeIndex.value ?? 0) + step);
-}
-
-let observer;
-onMounted(() => {
-  width.value = frame.value.clientWidth || 320;
-  observer = new ResizeObserver(([entry]) => { width.value = Math.max(1, entry.contentRect.width); });
-  observer.observe(frame.value);
-});
-onBeforeUnmount(() => observer?.disconnect());
-watch(() => props.bars, clearSelection);
+const { activeIndex, events } = useChartInteraction(
+  () => props.bars, bar => plot.value.x(bar.time), 'last',
+);
 </script>
 
 <template>
@@ -176,10 +147,7 @@ watch(() => props.bars, clearSelection);
     </div>
 
     <svg :viewBox="`0 0 ${width} ${height}`" role="img" :aria-label="label" tabindex="0"
-      @pointermove="track" @pointerdown="track" @pointerleave="onPointerLeave"
-      @focus="activeIndex ??= Math.max(0, bars.length - 1)" @blur="clearSelection"
-      @keydown.left.prevent="move(-1)" @keydown.right.prevent="move(1)"
-      @keydown.home.prevent="selectByKey(0)" @keydown.end.prevent="selectByKey(bars.length - 1)">
+      v-on="events">
       <text :x="plot.left" y="14">指数点位 (USD)</text>
       <g v-for="value in plot.ticks" :key="value">
         <line :x1="plot.left" :x2="plot.right" :y1="plot.y(value)" :y2="plot.y(value)" />

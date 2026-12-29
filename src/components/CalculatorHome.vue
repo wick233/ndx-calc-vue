@@ -1,6 +1,5 @@
 <script setup>
-import { onMounted } from 'vue';
-import { mountCalculator } from '../calculator.js';
+import { useCalculator } from '../calculator.js';
 import StickyNavigation from './StickyNavigation.vue';
 import SiteHeader from './SiteHeader.vue';
 import CalculatorInputs from './CalculatorInputs.vue';
@@ -11,17 +10,16 @@ import BacktestPanel from './BacktestPanel.vue';
 import AllocationPanel from './AllocationPanel.vue';
 import InvestmentGuide from './InvestmentGuide.vue';
 import ResetDialog from './ResetDialog.vue';
-let calculator;
-onMounted(() => { calculator = mountCalculator(); });
+const calculator = useCalculator();
 </script>
 <template>
     <StickyNavigation />
     <div class="wrap">
       <SiteHeader />
       <main>
-        <CalculatorInputs />
+        <CalculatorInputs :calculator="calculator" />
         <ProjectionSummary />
-        <ProjectionChart @show-chart="calculator?.redrawProjection()" />
+        <ProjectionChart @show-chart="calculator.redrawProjection()" />
         <RiskScenarios />
         <BacktestPanel />
         <AllocationPanel />

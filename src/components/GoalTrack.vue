@@ -51,8 +51,8 @@ function save(clear = false) {
     error.value = '';
   } catch { error.value = '未能更新记录，请检查本机日期和存储权限。'; }
 }
-const rows = computed(() => log.value ? compareAssets(log.value) : []);
-const latest = computed(() => rows.value.at(-1));
+const rows = computed(() => log.value ? compareAssets(log.value, props.summary, opened) : []);
+const latest = computed(() => rows.value.findLast(row => row.actual != null));
 const progress = computed(() => log.value && goalProgress(log.value, props.summary.goal.targetYears));
 const timing = computed(() => {
   const { months, reason } = progress.value;
@@ -68,13 +68,14 @@ const adjustment = computed(() => {
   return `比原月投${delta > 0 ? '增加' : '可减少'} ${money(Math.abs(delta))}`;
 });
 const chart = computed(() => {
-  const values = rows.value.flatMap(r => r.actual == null ? [r.planned] : [r.planned, r.actual]);
+  const values = rows.value.flatMap(r => [r.planned, r.target, r.actual ?? r.planned]);
   const low = Math.min(...values);
   const span = Math.max(1, Math.max(...values) - low);
   const y = v => 150 - (v - low) / span * 130;
   const points = rows.value.map((r, i) => ({ ...r, x: 10 + i * 580 / (rows.value.length - 1),
-    planY: y(r.planned), actualY: r.actual == null ? null : y(r.actual) }));
-  return { points, line: points.map(r => `${r.x},${r.planY}`).join(' '), low, high: low + span };
+    planY: y(r.planned), targetY: y(r.target), actualY: r.actual == null ? null : y(r.actual) }));
+  const line = key => points.map(r => `${r.x},${r[key]}`).join(' ');
+  return { points, plan: line('planY'), target: line('targetY'), low, high: low + span };
 });
 </script>
 <template>
@@ -99,11 +100,15 @@ const chart = computed(() => {
         <p class="sub">月数按实际估值在原计划曲线上对应的时间折算，不代表退休日期变化。仅借用当前目标年限，按基线净年化和月末投入测算追平原计划所需金额，最低为零。不是退休资金缺口，不自动调整定投。</p>
       </div>
       <p v-else-if="ready" class="sub">目标年限或金额超出测算范围。</p>
-      <p v-if="rows.length < 2">仅有一个月的记录，跨月后显示对照曲线。</p>
-      <template v-else>
-        <div class="scale"><span>{{ money(chart.high) }}</span><span><b class="actual">● 实际</b>　<b class="plan">┄ 计划</b></span></div>
-        <svg viewBox="0 0 600 170" role="img" aria-label="月度实际持仓与计划资产曲线">
-          <polyline :points="chart.line" class="plan" stroke="currentColor" fill="none" stroke-dasharray="7 4" stroke-width="2" />
+      <template v-if="ready">
+        <h3>原计划、持仓快照与当前退休目标</h3>
+        <p class="sub">共用名义人民币轴。原计划锁定首次记录的参数，展示至基线起算 {{ summary.goal.targetYears }} 年或更晚的快照月。实际持仓只连接连续记录，缺月断开，不预测未来。</p>
+        <p class="sub">当前退休目标按今日购买力为 {{ money(summary.targetCapitalCny) }}。以 {{ opened.slice(0, 7) }} 为基准，按当前年通胀 {{ summary.goal.inflationPct }}% 折算各月名义门槛（过去反推、未来复利）。修改支出、提取率或通胀会重算整条目标线，并非历史目标记录。</p>
+        <div class="scale"><b class="plan">┄ 原计划</b><b class="actual">● 实际持仓</b><b class="target">··· 当前退休目标</b></div>
+        <div class="scale">{{ money(chart.high) }}</div>
+        <svg viewBox="0 0 600 170" role="img" aria-label="逐月名义人民币：原计划、实际持仓和当前退休目标，数据见下方表格">
+          <polyline :points="chart.target" class="target" stroke="currentColor" fill="none" stroke-dasharray="2 4" stroke-width="3" />
+          <polyline :points="chart.plan" class="plan" stroke="currentColor" fill="none" stroke-dasharray="7 4" stroke-width="2" />
           <g v-for="(point, i) in chart.points" :key="point.month" class="actual">
             <template v-if="point.actual != null">
               <line v-if="chart.points[i-1]?.actual != null" :x1="chart.points[i-1].x" :y1="chart.points[i-1].actualY" :x2="point.x" :y2="point.actualY" stroke="currentColor" stroke-width="2" />
@@ -111,20 +116,41 @@ const chart = computed(() => {
             </template>
           </g>
         </svg>
-        <div class="scale"><span>{{ money(chart.low) }}</span><span>{{ rows[0].month }} 至 {{ latest.month }}</span></div>
+        <div class="scale">{{ money(chart.low) }}</div>
+        <div class="scale"><span>{{ rows[0].month }}</span><span>{{ rows.at(-1).month }}</span></div>
+        <details><summary>逐月记录与测算（缺失月份不补值）</summary>
+          <div class="records" tabindex="0" role="region" aria-label="逐月资产明细，可滚动">
+            <table>
+              <caption>名义人民币（元）· 快照按记录日，其余按月</caption>
+              <thead><tr><th scope="col">日期</th><th scope="col">原计划</th><th scope="col">实际持仓</th><th scope="col">当前退休目标</th></tr></thead>
+              <tbody>
+                <tr v-for="row in rows" :key="row.month">
+                  <th scope="row">{{ row.day || row.month }} {{ row.day ? '' : row.month > opened.slice(0, 7) ? '未到期' : '未记录' }}</th>
+                  <td>{{ money(row.planned) }}</td>
+                  <td>{{ row.actual == null ? '—' : money(row.actual) }}<small v-if="row.source">{{ row.source }}</small></td>
+                  <td>{{ money(row.target) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
       </template>
-      <details><summary>逐月记录（缺失月份不补值）</summary>
-        <p v-for="row in rows" :key="row.month">{{ row.day || row.month }} · 计划 {{ money(row.planned) }} · {{ row.actual == null ? '未记录' : `估值 ${money(row.actual)} · ${row.source}` }}</p>
-      </details>
     </template>
   </section>
 </template>
 <style scoped>
 button { margin:0 8px 8px 0; }
-.scale { display:flex; justify-content:space-between; font-size:13px; }
-svg { display:block; width:100%; max-height:260px; border-block:1px solid var(--border); }
+.scale { display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; font-size:13px; }
+svg { display:block; width:100%; height:auto; border-block:1px solid var(--border); }
 .actual { color:var(--series-2); }
 .plan { color:var(--series-1); }
+.target { color:var(--scenario-best); }
+.records { max-height:22rem; overflow:auto; margin-top:8px; }
+table { width:100%; min-width:32rem; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+th, td { text-align:right; padding:8px; border-bottom:1px solid var(--border); }
+th:first-child { text-align:left; }
+thead th { position:sticky; top:0; background:var(--surface-1); }
+small { display:block; max-width:18rem; margin-left:auto; overflow-wrap:anywhere; }
 details { font-size:13px; margin-top:12px; }
 summary { cursor:pointer; }
 </style>

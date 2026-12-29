@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed } from 'vue';
+import { useChartInteraction, useChartWidth } from './useChartInteraction.js';
 
 const props = defineProps({
   series: { type: Array, required: true },
@@ -12,10 +13,7 @@ const props = defineProps({
   showPoints: Boolean,
 });
 const colors = ['#5d83ef', '#d47a36', '#22a184', '#a16bdf', '#c35383'];
-const width = ref(320);
-const frame = ref(null);
-const activeIndex = ref(null);
-const pointerY = ref(null);
+const { width, frame } = useChartWidth(320);
 const height = computed(() => width.value < 480 ? 245 : 320);
 const dates = computed(() => [...new Set(props.series.flatMap(line => line.points.map(point => point.time)))].sort((a, b) => a - b));
 const plot = computed(() => {
@@ -77,35 +75,9 @@ const activeLabels = computed(() => {
   };
 });
 
-function track(event) {
-  const bounds = event.currentTarget.getBoundingClientRect();
-  const localX = (event.clientX - bounds.left) * width.value / bounds.width;
-  pointerY.value = (event.clientY - bounds.top) * height.value / bounds.height;
-  activeIndex.value = dates.value.reduce((best, time, index, list) =>
-    Math.abs(plot.value.x(time) - localX) < Math.abs(plot.value.x(list[best]) - localX) ? index : best, 0);
-}
-function onPointerLeave(event) {
-  if (event.pointerType !== 'touch') clearSelection();
-}
-function clearSelection() {
-  activeIndex.value = null;
-  pointerY.value = null;
-}
-function selectByKey(index) {
-  pointerY.value = null;
-  activeIndex.value = Math.min(dates.value.length - 1, Math.max(0, index));
-}
-function move(step) {
-  selectByKey((activeIndex.value ?? 0) + step);
-}
-let observer;
-onMounted(() => {
-  width.value = frame.value.clientWidth || 320;
-  observer = new ResizeObserver(([entry]) => { width.value = Math.max(1, entry.contentRect.width); });
-  observer.observe(frame.value);
-});
-onBeforeUnmount(() => observer?.disconnect());
-watch(() => props.series, clearSelection);
+const { activeIndex, pointerY, events } = useChartInteraction(
+  () => dates.value, time => plot.value.x(time), 'first',
+);
 </script>
 
 <template>
@@ -115,10 +87,7 @@ watch(() => props.series, clearSelection);
       <span v-else>{{ fullDate(dates[0]) }}<template v-if="dates.length > 1"> 至 {{ fullDate(dates.at(-1)) }}</template></span>
     </div>
     <svg :viewBox="`0 0 ${width} ${height}`" role="img" :aria-label="label" tabindex="0"
-      @pointermove="track" @pointerdown="track" @pointerleave="onPointerLeave"
-      @focus="activeIndex ??= 0" @blur="clearSelection"
-      @keydown.left.prevent="move(-1)" @keydown.right.prevent="move(1)"
-      @keydown.home.prevent="selectByKey(0)" @keydown.end.prevent="selectByKey(dates.length - 1)">
+      v-on="events">
       <text :x="plot.left" y="14">{{ percent ? '区间涨跌幅 (%)' : `${axisTitle} (${currency})` }}</text>
       <g v-for="value in plot.ticks" :key="value">
         <line :x1="plot.left" :x2="plot.right" :y1="plot.y(value)" :y2="plot.y(value)" :class="{ axis: percent && value === 0 }" />

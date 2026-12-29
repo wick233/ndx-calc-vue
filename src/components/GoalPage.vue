@@ -115,12 +115,12 @@ const projectionChart = computed(() => {
   const pts = goalSummary.value.projectionPoints;
   if (!pts.length) return null;
   const W = 720;
-  const H = 260;
-  const pad = { top: 20, right: 20, bottom: 32, left: 66 };
+  const H = 276;
+  const pad = { top: 34, right: 24, bottom: 32, left: 72 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
   const target = goalSummary.value.targetCapitalCny;
-  const maxVal = Math.max(target * 1.12, ...pts.map(p => p.value), 10000);
+  const maxVal = Math.max(target * 1.15, ...pts.map(p => p.value), 10000);
   const xAt = i => pad.left + (pts.length <= 1 ? 0 : (i / (pts.length - 1)) * plotW);
   const yAt = v => pad.top + plotH - (Math.max(0, v) / maxVal) * plotH;
 
@@ -132,22 +132,48 @@ const projectionChart = computed(() => {
   let crossPoint = null;
   for (let i = 0; i < pts.length; i++) {
     if (pts[i].value >= target && target > 0) {
-      crossPoint = { x: xAt(i), y: yAt(pts[i].value), label: pts[i].label };
+      const cx = xAt(i);
+      const cy = yAt(pts[i].value);
+      const placeBelow = cy - 26 < pad.top;
+      crossPoint = {
+        x: cx,
+        y: cy,
+        label: pts[i].label,
+        labelX: Math.min(W - pad.right - 46, Math.max(pad.left + 46, cx)),
+        labelY: placeBelow ? cy + 20 : cy - 12,
+      };
       break;
     }
   }
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map(ratio => ({
+  // Keep the target-line label on the opposite side of the crossing callout so they never overlap.
+  const targetOnRight = Boolean(crossPoint && crossPoint.labelX < pad.left + plotW * 0.42);
+  const targetLabelX = targetOnRight ? W - pad.right - 4 : pad.left + 4;
+  const targetLabelAnchor = targetOnRight ? 'end' : 'start';
+  const targetLabelY = targetY - 8 < pad.top - 14 ? targetY + 16 : targetY - 8;
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio, idx) => ({
+    key: idx,
     value: maxVal * ratio,
     y: yAt(maxVal * ratio),
     label: formatWan(maxVal * ratio).replace('¥', ''),
   }));
-  const xTicks = [0, 0.33, 0.66, 1].map(ratio => {
-    const idx = Math.min(pts.length - 1, Math.round(ratio * (pts.length - 1)));
-    return { x: xAt(idx), label: pts[idx].label };
+  const xTickRatios = [0, 0.33, 0.66, 1];
+  const xTicks = xTickRatios.map((ratio, idx) => {
+    const ptIdx = Math.min(pts.length - 1, Math.round(ratio * (pts.length - 1)));
+    return {
+      key: idx,
+      x: xAt(ptIdx),
+      anchor: idx === 0 ? 'start' : idx === xTickRatios.length - 1 ? 'end' : 'middle',
+      label: pts[ptIdx].label,
+    };
   });
 
-  return { W, H, pad, plotW, plotH, valPath, prinPath, areaPath, targetY, crossPoint, yTicks, xTicks };
+  return {
+    W, H, pad, plotW, plotH, valPath, prinPath, areaPath, targetY,
+    targetLabelX, targetLabelY, targetLabelAnchor,
+    crossPoint, yTicks, xTicks,
+  };
 });
 
 const monthlyBarChart = computed(() => {
@@ -629,7 +655,7 @@ onMounted(() => {
         <span class="sub">假设净年化 {{ goalSummary.effectiveNetRatePct.toFixed(2) }}%，每月末定投 ¥{{ moneyFmt.format(Math.round(goalSummary.monthlyContributionCny)) }}</span>
       </div>
       <svg class="goal-svg" :viewBox="`0 0 ${projectionChart.W} ${projectionChart.H}`" role="img" aria-label="资产增长预测与目标线图表">
-        <g v-for="tick in projectionChart.yTicks" :key="tick.label">
+        <g v-for="tick in projectionChart.yTicks" :key="tick.key">
           <line :x1="projectionChart.pad.left" :x2="projectionChart.W - projectionChart.pad.right" :y1="tick.y" :y2="tick.y" class="grid-line" />
           <text :x="projectionChart.pad.left - 8" :y="tick.y + 4" text-anchor="end" class="tick-text">{{ tick.label }}</text>
         </g>
@@ -637,12 +663,12 @@ onMounted(() => {
         <path :d="projectionChart.prinPath" class="proj-principal" />
         <path :d="projectionChart.valPath" class="proj-value" />
         <line :x1="projectionChart.pad.left" :x2="projectionChart.W - projectionChart.pad.right" :y1="projectionChart.targetY" :y2="projectionChart.targetY" class="target-line" />
-        <text :x="projectionChart.W - projectionChart.pad.right" :y="Math.max(14, projectionChart.targetY - 6)" text-anchor="end" class="tick-target">目标 {{ formatWan(goalSummary.targetCapitalCny) }}</text>
+        <text :x="projectionChart.targetLabelX" :y="projectionChart.targetLabelY" :text-anchor="projectionChart.targetLabelAnchor" class="tick-target">目标 {{ formatWan(goalSummary.targetCapitalCny) }}</text>
         <g v-if="projectionChart.crossPoint">
           <circle :cx="projectionChart.crossPoint.x" :cy="projectionChart.crossPoint.y" r="5" class="cross-dot" />
-          <text :x="projectionChart.crossPoint.x" :y="Math.max(14, projectionChart.crossPoint.y - 10)" text-anchor="middle" class="tick-target">预计 {{ projectionChart.crossPoint.label }}</text>
+          <text :x="projectionChart.crossPoint.labelX" :y="projectionChart.crossPoint.labelY" text-anchor="middle" class="tick-target">预计 {{ projectionChart.crossPoint.label }}</text>
         </g>
-        <text v-for="(tick, idx) in projectionChart.xTicks" :key="idx" :x="tick.x" :y="projectionChart.H - 8" text-anchor="middle" class="tick-text">{{ tick.label }}</text>
+        <text v-for="tick in projectionChart.xTicks" :key="tick.key" :x="tick.x" :y="projectionChart.H - 8" :text-anchor="tick.anchor" class="tick-text">{{ tick.label }}</text>
       </svg>
       <div class="goal-legend">
         <span><i class="swatch swatch-val"></i>预计总资产</span>
@@ -716,7 +742,7 @@ onMounted(() => {
 .bar-up { fill: #28754f; }
 .bar-down { fill: #b64c45; }
 .tick-text { fill: var(--text-secondary); font: 11px var(--font-mono); }
-.tick-target { fill: #d97706; font: 600 11px var(--font-mono); }
+.tick-target { fill: #d97706; font: 600 11px var(--font-mono); paint-order: stroke fill; stroke: var(--surface-1); stroke-width: 4px; stroke-linejoin: round; }
 
 .goal-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-secondary); margin-top: 8px; }
 .swatch { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }

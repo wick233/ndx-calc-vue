@@ -40,6 +40,25 @@ test('goal page works offline/logged-out as a local calculator and persists to l
   await page.getByLabel('当前本金（元）').fill('150000');
   await page.getByText('¥500 / 月').waitFor();
   await page.getByText('距每月 ¥3,000 还差 ¥2,500/月').waitFor();
+  const assertNoTargetLabelOverlap = async () => {
+    const boxes = await page.locator('[aria-label="资产增长预测与目标线图表"] .tick-target').evaluateAll(els => (
+      els.map(el => {
+        const r = el.getBoundingClientRect();
+        return { text: el.textContent?.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+      })
+    ));
+    assert.equal(boxes.length, 2);
+    const [a, b] = boxes;
+    const overlaps = !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+    assert.equal(overlaps, false, `labels overlapped: ${JSON.stringify(boxes)}`);
+  };
+  await assertNoTargetLabelOverlap();
+
+  // Near-goal crossing on the left side flips target label to the right side without overlapping
+  await page.getByLabel('当前本金（元）').fill('880000');
+  await assertNoTargetLabelOverlap();
+
+  await page.getByLabel('当前本金（元）').fill('150000');
   await page.getByRole('button', { name: '¥5,000' }).click();
   await page.getByText('目标总资产 ¥150.0 万').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);

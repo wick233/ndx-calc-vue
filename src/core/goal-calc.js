@@ -108,6 +108,7 @@ export function computeGoalSummary({
   monthlyContributionCny = 0,
   nowMs = Date.now(),
   maxYears = 50,
+  horizonMonths = null,
 }) {
   const goal = normalizeGoalConfig(rawGoal);
   const capital = Math.max(0, Number(currentCapitalCny) || 0);
@@ -148,9 +149,12 @@ export function computeGoalSummary({
   const monthlyContributionGap = Math.max(0, requiredMonthlyForTargetYears - monthly);
 
   // Build projection points from month 0 to a sensible chart horizon (at least targetYears, up to 35y).
-  const chartMonths = monthsToGoal != null
+  const defaultChartMonths = monthsToGoal != null
     ? Math.min(420, Math.max(goal.targetYears * 12, Math.ceil((monthsToGoal + 12) / 12) * 12))
     : Math.min(360, Math.max(goal.targetYears * 12, 120));
+  const chartMonths = Number.isFinite(horizonMonths) && horizonMonths > 0
+    ? Math.min(420, Math.max(12, Math.round(horizonMonths)))
+    : defaultChartMonths;
   const baseDate = new Date(nowMs);
   const projectionPoints = [];
   let projBal = capital;
@@ -199,6 +203,7 @@ export function computeGoalSummary({
     estimatedGoalYm,
     requiredMonthlyForTargetYears,
     monthlyContributionGap,
+    chartMonths,
     projectionPoints,
   };
 }

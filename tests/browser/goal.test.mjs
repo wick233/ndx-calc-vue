@@ -129,6 +129,9 @@ test('goal page links live holdings when logged in and syncs goal settings to D1
   await page.getByRole('button', { name: '+5万' }).click();
   await page.getByText('测算总资产（含额外本金）').waitFor();
   await page.getByText(/实盘 ¥9\.00 万 \+ 额外 ¥5\.00 万/).waitFor();
+  await page.getByText(/相比未加仓提前 .* 达标/).waitFor();
+  assert.equal(await page.locator('[aria-label="资产增长预测与目标线图表"] .proj-base').count(), 1);
+  await page.getByText('未加仓原轨迹').waitFor();
   await page.getByRole('button', { name: '¥5,000' }).click();
   await page.getByRole('button', { name: '立即同步云端' }).click();
   await page.getByText('目标配置已保存并同步至云端。').waitFor();

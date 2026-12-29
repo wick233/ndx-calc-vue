@@ -152,7 +152,7 @@ onMounted(() => {
       <button class="btn" type="button" @click="load(symbol)">重新加载</button>
     </div>
     <form v-if="history" class="frequency-panel" @input="result = null; formError = ''" @submit.prevent="calculate">
-      <p id="frequency-coverage" class="note">可选月份 {{ history.minMonth }} 至 {{ history.currentMonth }}（默认展示近 5 年完整月份；点「本月」可看当月截至最新交易日）。日期按美国交易日，数据来自 Yahoo Finance。</p>
+      <p id="frequency-coverage" class="note">可选月份 {{ history.minMonth }} 至 {{ history.currentMonth }}（默认展示近 5 年完整月份；点「本月」可看当月截至最新交易日）。日线最近观测日 {{ history.prices.at(-1)[0] }}，来源 Yahoo Finance；不是盘中实时报价。</p>
       <div class="frequency-row" role="group" aria-label="快捷时间区间" style="margin-bottom: 12px;">
         <button v-for="item in rangePresets" :key="item.key ?? item.months" class="btn" type="button" :aria-pressed="isRangeActive(item)" @click="applyRange(item)">{{ item.label }}</button>
       </div>
@@ -182,7 +182,7 @@ onMounted(() => {
             <div><dt>期末账户资产（含现金）<MetricHelp metric="assets" /></dt><dd>{{ money(strategy.value) }}</dd></div>
             <div><dt>盈亏<MetricHelp metric="profit" /></dt><dd>{{ money(strategy.gain) }}</dd></div>
             <div><dt>盈亏／累计投入<MetricHelp metric="simple" /></dt><dd>{{ strategy.returnPct.toFixed(2) }}%</dd></div>
-            <div><dt>买入次数</dt><dd>{{ strategy.count }}</dd></div>
+            <div><dt>买入次数<MetricHelp metric="buys" /></dt><dd>{{ strategy.count }}</dd></div>
           </dl>
         </article>
       </div>

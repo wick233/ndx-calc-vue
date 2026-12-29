@@ -61,6 +61,7 @@ test('QQQ frequency comparison retries history and recomputes all three strategi
   } }));
   await page.getByRole('button', { name: '重新加载' }).click();
   await page.getByRole('heading', { name: '回测结果' }).waitFor();
+  assert.match(await page.locator('#frequency-coverage').innerText(), /最近观测日 2024-04-01.*Yahoo Finance/);
   await page.getByLabel('每月预算（美元）').fill('120');
   await page.getByRole('button', { name: '计算对比' }).click();
   const cards = page.getByRole('article');

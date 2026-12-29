@@ -397,7 +397,7 @@ onMounted(() => {
           </span>
         </div>
         <div class="goal-kpi">
-          <small>预计达标时间</small>
+          <small>预计达标时间<MetricHelp metric="horizon" /></small>
           <strong>{{ formatMonths(goalSummary.monthsToGoal) }}</strong>
           <span class="sub">
             <template v-if="goalSummary.estimatedGoalYm && !goalSummary.reached">预计 {{ goalSummary.estimatedGoalYm }} · </template>
@@ -405,7 +405,7 @@ onMounted(() => {
           </span>
         </div>
         <div class="goal-kpi">
-          <small>{{ goal.targetYears }} 年达标需月投</small>
+          <small>{{ goal.targetYears }} 年达标需月投<MetricHelp metric="needed" /></small>
           <strong>¥{{ moneyFmt.format(Math.round(goalSummary.requiredMonthlyForTargetYears)) }} / 月</strong>
           <span class="sub">
             当前月投 ¥{{ moneyFmt.format(Math.round(goalSummary.monthlyContributionCny)) }} ·

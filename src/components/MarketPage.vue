@@ -256,7 +256,7 @@ onMounted(() => {
           <strong :class="indexStats.maxDrawdown < 0 ? 'down' : ''">{{ formatPct(indexStats.maxDrawdown) }}</strong>
         </div>
         <div>
-          <small>区间高 / 低</small>
+          <small>区间高 / 低<MetricHelp metric="range" /></small>
           <strong>{{ indexStats.high.toFixed(2) }} / {{ indexStats.low.toFixed(2) }}</strong>
         </div>
       </div>

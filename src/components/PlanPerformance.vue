@@ -10,7 +10,7 @@ const amountFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }
 <template>
   <div class="plans-overview">
     <div>
-      <small>估算总市值（折人民币）</small>
+      <small>估算总市值（折人民币）<MetricHelp metric="estimated" /></small>
       <strong>¥{{ amountFormat.format(portfolioDashboard.totalMarketValueCny) }}</strong>
       <span class="sub">
         <template v-if="portfolioDashboard.byCurrency.CNY.value > 0">¥{{ amountFormat.format(portfolioDashboard.byCurrency.CNY.value) }}</template>

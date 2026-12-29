@@ -22,7 +22,13 @@ test('metric explanations are keyboard and touch accessible on narrow screens', 
   await page.keyboard.press('Escape');
   assert.equal(await dialog.isVisible(), false);
   assert.ok(await trigger.evaluate(el => document.activeElement === el));
+  await page.getByRole('button', {name:'累计投入本金说明'}).tap();
+  assert.match(await page.getByRole('dialog').innerText(), /初始本金/);
+  await page.keyboard.press('Escape');
   await page.goto(origin + '/goal');
+  await page.getByRole('button', {name:'目标月投说明'}).tap();
+  assert.match(await page.getByRole('dialog').innerText(), /期限/);
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '当前可持续月收益说明' }).tap();
   const income = page.getByRole('dialog', { name: '当前可持续月收益' });
   assert.match(await income.innerText(), /安全提取率/);

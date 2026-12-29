@@ -466,9 +466,9 @@ onMounted(async () => {
             <p v-if="selectedCap" class="top100-muted">市值 · {{ selectedCap.label }}</p>
             <div class="top100-metrics">
               <div><small>区间表现<MetricHelp :metric="selectedRank?.chg_pct != null ? 'rank' : 'change'" /></small><strong :class="{ positive: (selectedRank?.chg_pct ?? stockMetrics?.returnPct ?? 0) > 0, negative: (selectedRank?.chg_pct ?? stockMetrics?.returnPct ?? 0) < 0 }">{{ formatPercent(selectedRank?.chg_pct ?? stockMetrics?.returnPct) }}</strong></div>
-              <div v-if="selectedStock?.weight_pct != null"><small>指数权重</small><strong>{{ formatWeight(selectedStock.weight_pct) }}</strong></div>
-              <div><small>市值</small><strong>{{ displayCap(selectedCap?.value) }}</strong></div>
-              <div><small>区间最高 / 最低</small><strong>{{ stockMetrics ? `${formatMoney(stockMetrics.high)} / ${formatMoney(stockMetrics.low)}` : '—' }}</strong></div>
+              <div v-if="selectedStock?.weight_pct != null"><small>指数权重<MetricHelp metric="weight" /></small><strong>{{ formatWeight(selectedStock.weight_pct) }}</strong></div>
+              <div><small>市值<MetricHelp metric="cap" /></small><strong>{{ displayCap(selectedCap?.value) }}</strong></div>
+              <div><small>区间最高 / 最低<MetricHelp metric="range" /></small><strong>{{ stockMetrics ? `${formatMoney(stockMetrics.high)} / ${formatMoney(stockMetrics.low)}` : '—' }}</strong></div>
               <div><small>距区间高点回撤<MetricHelp metric="current" /></small><strong :class="{ negative: stockMetrics && stockMetrics.drawdownFromHigh < 0 }">{{ stockMetrics ? `${stockMetrics.drawdownFromHigh.toFixed(2)}%` : '—' }}</strong></div>
               <div><small>区间最大回撤<MetricHelp metric="maximum" /></small><strong :class="{ negative: stockMetrics && stockMetrics.maxDrawdown < 0 }">{{ stockMetrics ? `${stockMetrics.maxDrawdown.toFixed(2)}%` : '—' }}</strong></div>
               <div><small>年化波动率<MetricHelp metric="volatility" /></small><strong>{{ stockMetrics?.annualizedVolatility != null ? `${stockMetrics.annualizedVolatility.toFixed(1)}%` : '—' }}</strong></div>

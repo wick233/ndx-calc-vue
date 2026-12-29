@@ -58,6 +58,19 @@ test('goal page works offline/logged-out as a local calculator and persists to l
   await page.getByLabel('当前本金（元）').fill('880000');
   await assertNoTargetLabelOverlap();
 
+  // Keyboard navigation opens floating calculator-style tooltip
+  const chartSvg = page.locator('[aria-label="资产增长预测与目标线图表"]');
+  await chartSvg.focus();
+  await chartSvg.press('ArrowRight');
+  await page.locator('.goal-proj-card .tip.on').getByText('复利收益').waitFor();
+  await chartSvg.press('Escape');
+
+  // Switch to breakdown table and back to chart
+  await page.getByRole('group', { name: '切换图表或表格' }).getByRole('button', { name: '表格' }).click();
+  await page.locator('.goal-table').waitFor();
+  assert.ok(await page.locator('.goal-table tbody tr').count() >= 5);
+  await page.getByRole('group', { name: '切换图表或表格' }).getByRole('button', { name: '图表' }).click();
+
   await page.getByLabel('当前本金（元）').fill('150000');
   await page.getByRole('button', { name: '¥5,000' }).click();
   await page.getByText('目标总资产 ¥150.0 万').waitFor();

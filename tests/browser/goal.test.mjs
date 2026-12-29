@@ -154,3 +154,17 @@ test('goal page links live holdings when logged in and syncs goal settings to D1
   assert.equal(putReq.body.extraCapital, 50000);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 }));
+
+test('slow goal hydration preserves edits and untouched cloud settings', () => withPage(async ({page, origin, mockApi}) => {
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  mockApi(async route => {
+    if (!route.request().url().endsWith('/goal')) return route.fulfill({json:{plans:[]}});
+    if (route.request().method() === 'PUT') return route.fulfill({json:{goal:route.request().postDataJSON()}});
+    await gate; return route.fulfill({json:{goal:{targetMonthlyIncome:8500,targetYears:17},migrated:true}});
+  });
+  await page.goto(`${origin}/goal`);
+  await page.locator('#goal-monthly').fill('9800');
+  release();
+  await page.waitForFunction(() => document.querySelector('#goal-years').value === '17');
+  assert.equal(await page.locator('#goal-monthly').inputValue(), '9800');
+}));

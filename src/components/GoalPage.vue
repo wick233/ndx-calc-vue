@@ -30,6 +30,13 @@ const syncError = ref('');
 const saving = ref(false);
 const saveTimer = ref(null);
 const loadedFromCloud = ref(false);
+const initialGoal = { ...goal.value };
+let hydrating = false;
+let queuedSave = false;
+function scheduleSave() {
+  clearTimeout(saveTimer.value);
+  saveTimer.value = setTimeout(() => saveGoalToCloud(false), 600);
+}
 
 const plans = ref([]);
 const executions = ref([]);
@@ -250,16 +257,20 @@ async function loadCloudData() {
         needed.add(plan.symbol);
       }
     }
-    await Promise.all([...needed].map(sym => fetchQuote(sym)));
+    void Promise.all([...needed].map(sym => fetchQuote(sym)));
 
     // Fetch cloud goal settings.
     const goalRes = await fetch(`${endpoint}/goal`, { cache: 'no-store' });
     if (goalRes.ok) {
       const goalData = await goalRes.json();
       cloudMigrated.value = goalData?.migrated !== false;
+      // Retain edits made while the initial GET was in flight, field by field.
+      const edits = Object.fromEntries(Object.entries(goal.value).filter(([k, v]) => v !== initialGoal[k]));
       if (goalData?.goal) {
         loadedFromCloud.value = true;
-        goal.value = normalizeGoalConfig(goalData.goal);
+        hydrating = true;
+        goal.value = { ...normalizeGoalConfig(goalData.goal), ...edits };
+        hydrating = false;
         saveLocalGoal(goal.value);
         syncStatus.value = '已从云端同步目标配置。';
       } else if (cloudMigrated.value) {
@@ -268,6 +279,7 @@ async function loadCloudData() {
       } else {
         syncStatus.value = '云端目标表尚未迁移，当前配置暂存本机。';
       }
+      if (loadedFromCloud.value && Object.keys(edits).length) scheduleSave();
     }
   } catch {
     authState.value = 'guest';
@@ -275,7 +287,9 @@ async function loadCloudData() {
 }
 
 async function saveGoalToCloud(showMessage = false) {
-  if (authState.value !== 'authenticated' || !cloudMigrated.value) return;
+  if (authState.value !== 'authenticated' || !cloudMigrated.value || !loadedFromCloud.value) return;
+  clearTimeout(saveTimer.value);
+  if (saving.value) { queuedSave = true; return; }
   saving.value = true;
   syncError.value = '';
   try {
@@ -301,13 +315,13 @@ async function saveGoalToCloud(showMessage = false) {
       syncError.value = body.error || '云端保存失败，配置已暂存本机。';
       return;
     }
-    const data = await res.json();
-    if (data?.goal) saveLocalGoal(data.goal);
+    // Local state may already contain newer edits; never replace it with a PUT response.
     syncStatus.value = showMessage ? '目标配置已保存并同步至云端。' : '已自动同步至云端。';
   } catch {
     syncError.value = '网络异常，配置已暂存本机。';
   } finally {
     saving.value = false;
+    if (queuedSave) { queuedSave = false; void saveGoalToCloud(false); }
   }
 }
 
@@ -318,11 +332,11 @@ function resetGoalDefaults() {
 }
 
 watch(goal, (next) => {
+  if (hydrating) return;
   saveLocalGoal(next);
   if (authState.value !== 'authenticated' || !cloudMigrated.value || !loadedFromCloud.value) return;
-  clearTimeout(saveTimer.value);
-  saveTimer.value = setTimeout(() => { saveGoalToCloud(false); }, 600);
-}, { deep: true });
+  scheduleSave();
+}, { deep: true, flush: 'sync' });
 
 onMounted(() => {
   document.title = '退休目标 · 收益追踪';
@@ -360,7 +374,7 @@ onMounted(() => {
           <button v-if="hasLivePortfolio" class="btn" type="button" @click="useManualMode = !useManualMode">
             {{ useManualMode ? '切回实盘数据' : '临时手动模拟' }}
           </button>
-          <button class="btn" type="button" :disabled="saving || !cloudMigrated" @click="saveGoalToCloud(true)">
+          <button class="btn" type="button" :disabled="saving || !cloudMigrated || !loadedFromCloud" @click="saveGoalToCloud(true)">
             {{ saving ? '同步中…' : '立即同步云端' }}
           </button>
         </div>

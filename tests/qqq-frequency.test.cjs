@@ -72,3 +72,13 @@ test('rejects unverified edge months, an empty month, and invalid budgets', asyn
   assert.equal(result.strategies[0].points.length, 8);
   assert.ok(Math.abs(result.strategies[2].points.at(-1).value - result.strategies[2].value) < 1e-10);
 });
+
+test('flat market retains unspent monthly cash across a partial cross-month week', async () => {
+  const { compareQqqFrequencies } = await import('../src/core/qqq-frequency.js');
+  const bars = ['2026-08-31','2026-09-28','2026-09-30','2026-10-01','2026-10-02'].map(d => [d,100]);
+  const { strategies } = compareQqqFrequencies(bars, { start:'2026-09', end:'2026-10', budget:1000, allowCurrentMonth:true });
+  for (const s of strategies) {
+    assert.equal(s.value, 2000); assert.equal(s.gain, 0); assert.equal(s.averageCost, 100);
+    assert.deepEqual(s.points.map(p => p.value), [1000,1000,2000,2000]);
+  }
+});

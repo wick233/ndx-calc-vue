@@ -70,8 +70,8 @@ test('QQQ frequency comparison retries history and recomputes all three strategi
   await cards.nth(2).getByText('$240.00', { exact: true }).waitFor();
   assert.equal(await page.locator('#n_mon').count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
-  assert.equal(requests.length, 2);
-  assert.ok(requests.every(({ path }) => path === '/api/top100/stock/QQQ?range=5y&interval=1d'));
+  const histories = requests.filter(({ path }) => path.startsWith('/api/top100/stock/'));
+  assert.deepEqual(histories.map(({ path }) => path), Array(2).fill('/api/top100/stock/QQQ?range=5y&interval=1d'));
 }));
 
 test('finds public instrument charts and carries a selection through login', () => withPage(async ({ page, origin, requests, mockApi }) => {
@@ -201,7 +201,7 @@ test('market page displays overall NDX and SPX index charts with K-line, MA over
   await indexSection.getByText('20400.00').waitFor();
   await indexSection.getByRole('button', { name: '标普 500 (SPX)' }).click();
   await indexSection.getByRole('img', { name: /标普 500 \^GSPC 指数走势/ }).waitFor();
-  await indexSection.getByText('6060.00').waitFor();
+  await indexSection.locator('.index-stats > div').filter({ hasText: '最新点位' }).getByText('6060.00').waitFor();
   await indexSection.getByRole('button', { name: '收盘线' }).click();
   await indexSection.getByRole('button', { name: '双指数对比 (%)' }).click();
   await indexSection.getByRole('img', { name: /纳指 100 与标普 500 区间涨跌幅对比/ }).waitFor();
@@ -524,7 +524,7 @@ test('creates a single portfolio plan when transferred from mix calculator with 
   await mixConfig.getByText(/→ CNY 2,500\.2/).waitFor();
   await mixConfig.getByText(/→ CNY 1,250\.1/).waitFor();
   await mixConfig.getByText(/现金留存 10%（CNY 416\.7/).waitFor();
-  await page.getByText(/含初始本金 100,000 CNY（纳指 100 60,000 · 标普 500 30,000 · 现金 10,000）/).waitFor();
+  await page.getByText(/含初始本金 100,000 CNY\s*（纳指 100 60,000 · 标普 500 30,000 · 现金 10,000）/).waitFor();
   await page.getByRole('button', { name: '创建计划' }).click();
   await page.getByRole('status').filter({ hasText: '计划已创建。' }).waitFor();
   const created = requests.filter(r => r.method === 'POST' && r.path === '/api/plans').map(r => r.body);

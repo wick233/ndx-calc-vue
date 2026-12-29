@@ -177,7 +177,7 @@ onMounted(() => {
           <h3>{{ labels[strategy.id] }}</h3>
           <dl>
             <div><dt>平均买入成本／股</dt><dd>{{ money(strategy.averageCost) }}</dd></div>
-            <div><dt>期末市值</dt><dd>{{ money(strategy.value) }}</dd></div>
+            <div><dt>期末账户资产（含现金）</dt><dd>{{ money(strategy.value) }}</dd></div>
             <div><dt>盈亏</dt><dd>{{ money(strategy.gain) }}</dd></div>
             <div><dt>盈亏／累计投入</dt><dd>{{ strategy.returnPct.toFixed(2) }}%</dd></div>
             <div><dt>买入次数</dt><dd>{{ strategy.count }}</dd></div>

@@ -209,7 +209,9 @@ test('end-to-end integration across real D1, Cron, 5y frequency, cloud watchlist
     await page.getByRole('button', { name: /NVDA NVIDIA/ }).click();
     await page.getByRole('button', { name: /AAPL Apple/ }).click();
     await page.getByRole('button', { name: '加载对比' }).click();
-    assert.equal(await page.locator('.top100-compare-table tbody tr').count(), 2);
+    const comparedRows = page.locator('.top100-compare-table tbody tr');
+    await comparedRows.nth(1).waitFor();
+    assert.equal(await comparedRows.count(), 2);
     await page.getByRole('button', { name: '个股走势' }).click();
     await page.getByRole('button', { name: '切换深色' }).click();
     assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');

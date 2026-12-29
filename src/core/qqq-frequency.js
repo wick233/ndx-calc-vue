@@ -49,7 +49,7 @@ export function compareQqqFrequencies(prices, { start, end, budget, allowCurrent
     if (!months.has(month)) months.set(month, []);
     months.get(month).push(bar);
   }
-  const strategies = ['daily', 'weekly', 'monthly'].map(id => ({ id, count: 0, shares: 0, points: [] }));
+  const strategies = ['daily', 'weekly', 'monthly'].map(id => ({ id, count: 0, shares: 0, cash: 0, invested: 0, points: [] }));
   let previousWeek = '';
   for (let month = start; month <= end; month = shiftMonth(month, 1)) {
     const daily = months.get(month);
@@ -62,7 +62,8 @@ export function compareQqqFrequencies(prices, { start, end, budget, allowCurrent
     });
     const weeklyDates = new Set(weekly.map(([date]) => date));
     const monthlyDate = daily[0][0];
-    const perBuy = [budget / daily.length, budget / weekly.length, budget];
+    const perBuy = [budget / daily.length, weekly.length ? budget / weekly.length : 0, budget];
+    strategies.forEach(s => { s.cash += budget; });
     for (const [date, price] of daily) {
       const time = Date.parse(date);
       const activeBuys = [true, weeklyDates.has(date), date === monthlyDate];
@@ -70,8 +71,10 @@ export function compareQqqFrequencies(prices, { start, end, budget, allowCurrent
         if (activeBuys[index]) {
           strategy.count += 1;
           strategy.shares += perBuy[index] / price;
+          strategy.cash -= perBuy[index];
+          strategy.invested += perBuy[index];
         }
-        strategy.points.push({ time, value: strategy.shares * price });
+        strategy.points.push({ time, value: strategy.shares * price + strategy.cash });
       });
     }
   }
@@ -81,9 +84,9 @@ export function compareQqqFrequencies(prices, { start, end, budget, allowCurrent
     startDate: months.get(start)[0][0], endDate, endClose, contributed,
     isPartialEnd: end === lastMonth,
     strategies: strategies.map(strategy => {
-      const value = strategy.shares * endClose;
+      const value = strategy.shares * endClose + strategy.cash;
       const gain = value - contributed;
-      return { ...strategy, value, gain, returnPct: gain / contributed * 100, averageCost: contributed / strategy.shares };
+      return { ...strategy, value, gain, returnPct: gain / contributed * 100, averageCost: strategy.invested / strategy.shares };
     }),
   };
 }

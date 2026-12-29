@@ -800,10 +800,10 @@ onMounted(() => {
 .target-line { stroke: #d97706; stroke-width: 1.5; stroke-dasharray: 5 4; }
 .proj-area { fill: color-mix(in srgb, #4b7cf5 14%, transparent); }
 .proj-value { fill: none; stroke: #4b7cf5; stroke-width: 2.4; }
-.proj-base { fill: none; stroke: #94a3b8; stroke-width: 1.8; stroke-dasharray: 6 4; opacity: 0.9; }
+.proj-base { fill: none; stroke: #0d9488; stroke-width: 1.9; stroke-dasharray: 6 4; opacity: 0.92; }
 .proj-principal { fill: none; stroke: var(--text-secondary); stroke-width: 1.6; stroke-dasharray: 4 3; opacity: 0.85; }
 .start-dot { fill: #4b7cf5; stroke: var(--surface-1); stroke-width: 1.5; }
-.base-cross-dot { fill: #94a3b8; stroke: var(--surface-1); stroke-width: 1.5; }
+.base-cross-dot { fill: #0d9488; stroke: var(--surface-1); stroke-width: 1.5; }
 .cross-dot { fill: #d97706; stroke: var(--surface-1); stroke-width: 2; }
 .bar-up { fill: #28754f; }
 .bar-down { fill: #b64c45; }
@@ -813,9 +813,9 @@ onMounted(() => {
 .goal-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-secondary); margin-top: 8px; }
 .swatch { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
 .swatch-val { background: #4b7cf5; }
-.swatch-base { background: #94a3b8; }
-.swatch-prin { background: var(--text-secondary); }
-.swatch-target { background: #d97706; }
+.swatch-base { background: transparent; border-top: 2px dashed #0d9488; height: 0; border-radius: 0; }
+.swatch-prin { background: transparent; border-top: 2px dashed var(--text-secondary); height: 0; border-radius: 0; }
+.swatch-target { background: transparent; border-top: 2px dashed #d97706; height: 0; border-radius: 0; }
 
 .pnl-up { color: #28754f; }
 .pnl-down { color: #b64c45; }

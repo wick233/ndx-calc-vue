@@ -200,6 +200,7 @@ onMounted(() => {
         <a href="/top100" class="btn">Top100</a>
         <a href="/qqq-frequency" class="btn">QQQ 定投频率对比</a>
         <a href="/plans" class="btn">定投提醒</a>
+        <a href="/goal" class="btn">退休目标</a>
         <button class="btn" type="button" @click="toggleTheme">{{ toggleLabel }}</button>
       </nav>
     </header>

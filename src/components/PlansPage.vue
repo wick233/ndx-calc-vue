@@ -1428,6 +1428,7 @@ onMounted(() => {
       <h1>定投提醒</h1>
       <div class="plans-row">
         <a href="/" class="btn">返回计算器</a>
+        <a href="/goal" class="btn">退休目标</a>
         <a href="/market" class="btn">行情</a>
         <a href="/top100" class="btn">Top100</a>
         <a href="/qqq-frequency" class="btn">频率对比</a>
@@ -1479,7 +1480,7 @@ onMounted(() => {
       <section v-if="portfolioDashboard.hasValuation" class="plans-panel plans-pnl-panel" aria-labelledby="pnl-dashboard-title">
         <div class="plans-checkins-head">
           <h2 id="pnl-dashboard-title">实盘收益总览</h2>
-          <span class="sub">折人民币参考汇率 1 USD ≈ ¥{{ portfolioDashboard.fxRate.toFixed(2) }}</span>
+          <span class="sub">折人民币参考汇率 1 USD ≈ ¥{{ portfolioDashboard.fxRate.toFixed(2) }} · <a href="/goal">退休目标与差距 →</a></span>
         </div>
         <div class="plans-overview">
           <div>

@@ -131,6 +131,7 @@ onMounted(() => {
         <a class="btn" href="/market">行情</a>
         <a class="btn" href="/top100">Top100</a>
         <a class="btn" href="/plans">定投提醒</a>
+        <a class="btn" href="/goal">退休目标</a>
         <button class="btn" type="button" @click="toggleTheme">{{ toggleLabel }}</button>
       </nav>
     </header>

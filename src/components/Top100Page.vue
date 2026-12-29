@@ -378,6 +378,7 @@ onMounted(async () => {
         <a class="btn" href="/market">行情搜索</a>
         <a class="btn" href="/qqq-frequency">频率对比</a>
         <a class="btn" href="/plans">定投提醒</a>
+        <a class="btn" href="/goal">退休目标</a>
         <button class="btn" type="button" @click="toggleTheme">{{ toggleLabel }}</button>
       </nav>
     </header>

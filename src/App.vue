@@ -16,13 +16,15 @@ import Top100Page from './components/Top100Page.vue';
 
 const MarketPage = defineAsyncComponent(() => import('./components/MarketPage.vue'));
 const QqqFrequencyPage = defineAsyncComponent(() => import('./components/QqqFrequencyPage.vue'));
+const GoalPage = defineAsyncComponent(() => import('./components/GoalPage.vue'));
 const isPlansPage = /^\/plans\/?$/.test(window.location.pathname);
 const isMarketPage = /^\/market\/?$/.test(window.location.pathname);
 const isTop100Page = /^\/top100\/?$/.test(window.location.pathname);
 const isQqqFrequencyPage = /^\/qqq-frequency\/?$/.test(window.location.pathname);
+const isGoalPage = /^\/goal\/?$/.test(window.location.pathname);
 let calculator;
 onMounted(() => {
-  if (!isPlansPage && !isMarketPage && !isTop100Page && !isQqqFrequencyPage) calculator = mountCalculator();
+  if (!isPlansPage && !isMarketPage && !isTop100Page && !isQqqFrequencyPage && !isGoalPage) calculator = mountCalculator();
 });
 </script>
 
@@ -31,6 +33,7 @@ onMounted(() => {
   <MarketPage v-else-if="isMarketPage" />
   <Top100Page v-else-if="isTop100Page" />
   <QqqFrequencyPage v-else-if="isQqqFrequencyPage" />
+  <GoalPage v-else-if="isGoalPage" />
   <template v-else>
     <StickyNavigation />
     <div class="wrap">

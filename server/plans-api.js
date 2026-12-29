@@ -212,6 +212,105 @@ export async function handlePlans(request, env, deps = {}) {
       }
       return reply({ symbols: unique });
     }
+    if (path === `${base}/goal` && method === 'GET') {
+      try {
+        const row = await db.prepare('SELECT * FROM goal_settings WHERE id = ?').bind('default').first();
+        if (!row) return reply({ goal: null, migrated: true });
+        return reply({
+          migrated: true,
+          goal: {
+            targetMonthlyIncome: row.target_monthly_income,
+            swrPct: row.swr_pct,
+            expectedAnnualReturnPct: row.expected_annual_return_pct,
+            feePct: row.fee_pct,
+            inflationPct: row.inflation_pct ?? 0,
+            ndxWeightPct: row.ndx_weight_pct,
+            spxWeightPct: row.spx_weight_pct,
+            targetYears: row.target_years,
+            manualCapital: row.manual_capital ?? 0,
+            manualMonthlyContribution: row.manual_monthly_contribution ?? 4000,
+            updatedAt: row.updated_at,
+          },
+        });
+      } catch {
+        return reply({ goal: null, migrated: false });
+      }
+    }
+    if (path === `${base}/goal` && method === 'PUT') {
+      let body;
+      try { body = await readInput(request); }
+      catch (e) { return error(e instanceof SyntaxError ? '请求不是有效 JSON' : e.message || '目标配置无效', 400); }
+      const numIn = (key, min, max, label) => {
+        const n = Number(body?.[key]);
+        if (!Number.isFinite(n) || n < min || n > max) throw new RangeError(`${label}需在 ${min}–${max} 之间`);
+        return n;
+      };
+      let goal;
+      try {
+        const targetMonthlyIncome = Math.round(numIn('targetMonthlyIncome', 100, 1_000_000, '目标每月收益'));
+        const swrPct = Math.round(numIn('swrPct', 1, 12, '安全提取率') * 100) / 100;
+        const expectedAnnualReturnPct = Math.round(numIn('expectedAnnualReturnPct', -5, 30, '预期年化收益率') * 100) / 100;
+        const feePct = Math.round(numIn('feePct', 0, 3, '年费率') * 100) / 100;
+        const inflationPct = body?.inflationPct === undefined ? 0 : Math.round(numIn('inflationPct', 0, 10, '通胀率') * 100) / 100;
+        const ndxWeightPct = Math.round(numIn('ndxWeightPct', 0, 100, '纳指 100 目标占比'));
+        const spxWeightPct = Math.round(numIn('spxWeightPct', 0, 100, '标普 500 目标占比'));
+        if (ndxWeightPct + spxWeightPct > 100) throw new RangeError('纳指 100 与标普 500 占比之和不能超过 100%');
+        const targetYears = Math.round(numIn('targetYears', 1, 40, '目标年限'));
+        const manualCapital = body?.manualCapital === undefined ? 0 : Math.round(numIn('manualCapital', 0, 1e9, '当前本金') * 100) / 100;
+        const manualMonthlyContribution = body?.manualMonthlyContribution === undefined ? 4000 : Math.round(numIn('manualMonthlyContribution', 0, 1e7, '每月定投金额') * 100) / 100;
+        goal = {
+          targetMonthlyIncome,
+          swrPct,
+          expectedAnnualReturnPct,
+          feePct,
+          inflationPct,
+          ndxWeightPct,
+          spxWeightPct,
+          targetYears,
+          manualCapital,
+          manualMonthlyContribution,
+          updatedAt: now,
+        };
+      } catch (e) {
+        return error(e.message || '目标配置无效', 400);
+      }
+      try {
+        await db.prepare(
+          `INSERT INTO goal_settings (
+            id, target_monthly_income, swr_pct, expected_annual_return_pct, fee_pct, inflation_pct,
+            ndx_weight_pct, spx_weight_pct, target_years, manual_capital, manual_monthly_contribution, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            target_monthly_income = excluded.target_monthly_income,
+            swr_pct = excluded.swr_pct,
+            expected_annual_return_pct = excluded.expected_annual_return_pct,
+            fee_pct = excluded.fee_pct,
+            inflation_pct = excluded.inflation_pct,
+            ndx_weight_pct = excluded.ndx_weight_pct,
+            spx_weight_pct = excluded.spx_weight_pct,
+            target_years = excluded.target_years,
+            manual_capital = excluded.manual_capital,
+            manual_monthly_contribution = excluded.manual_monthly_contribution,
+            updated_at = excluded.updated_at`,
+        ).bind(
+          'default',
+          goal.targetMonthlyIncome,
+          goal.swrPct,
+          goal.expectedAnnualReturnPct,
+          goal.feePct,
+          goal.inflationPct,
+          goal.ndxWeightPct,
+          goal.spxWeightPct,
+          goal.targetYears,
+          goal.manualCapital,
+          goal.manualMonthlyContribution,
+          goal.updatedAt,
+        ).run();
+      } catch {
+        return error('目标配置表尚未初始化，请先应用最新数据库迁移', 503);
+      }
+      return reply({ goal });
+    }
     if (path === `${base}/checkins/import` && method === 'POST') {
       let body;
       try { body = await readInput(request, 65_536); }

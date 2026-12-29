@@ -11,6 +11,7 @@
       </div>
       <button class="btn" id="theme" type="button">切换深色</button>
       <a class="btn" href="/plans" style="text-decoration: none">定投提醒</a>
+      <a class="btn" href="/goal" style="text-decoration: none">退休目标</a>
       <a class="btn" href="/market" style="text-decoration: none">行情</a>
       <a class="btn" href="/top100" style="text-decoration: none">Top100</a>
       <a class="btn" href="/qqq-frequency" style="text-decoration: none">频率对比</a>
